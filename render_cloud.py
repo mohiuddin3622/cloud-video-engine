@@ -184,36 +184,6 @@ def split_stanzas(body_text):
     return [s.strip() for s in re.split(r'\n\s*\n', cleaned) if s.strip()]
 
 
-def group_stanzas_for_tts(spoken_phrases, max_pair_chars=80):
-    """
-    Smart Short-Sentence Merger:
-      - Merges consecutive short middle sentences (each <=48 chars, combined <=80 chars) into one
-        Chatterbox Nano call so paired short lines flow in one natural breath.
-      - Keeps Stanza 0 (opening hook) and the final stanza (closing line) standalone.
-    Returns list of (combined_text, [original_stanza_indices]).
-    """
-    n = len(spoken_phrases)
-    if n <= 3:
-        return [(p, [i]) for i, p in enumerate(spoken_phrases)]
-
-    groups = [(spoken_phrases[0], [0])]
-    i = 1
-    while i < n - 1:
-        cur = spoken_phrases[i]
-        if i + 1 < n - 1:
-            nxt = spoken_phrases[i + 1]
-            combined = f"{cur} {nxt}"
-            if len(cur) <= 48 and len(nxt) <= 48 and len(combined) <= max_pair_chars:
-                groups.append((combined, [i, i + 1]))
-                i += 2
-                continue
-        groups.append((cur, [i]))
-        i += 1
-
-    groups.append((spoken_phrases[-1], [n - 1]))
-    return groups
-
-
 def prepare_poetic_lines(text, sentence_start_times=None):
     """
     Formats overlay_text into left-aligned poetic lines & stanzas synced to each spoken sentence.
@@ -334,7 +304,7 @@ def prepare_reference_voice_clip():
 def generate_chatterbox_voiceover(text):
     """
     Deep-Baritone Tuned Chatterbox Nano voiceover + exact stanza timestamps:
-      - Smart short-sentence merger so paired short lines flow in one natural breath
+      - Synthesizes every stanza individually (no short-line merging)
       - Tightened baritone sampling (temperature=0.60, top_p=0.88, repetition_penalty=1.15)
       - 0.78s-1.05s natural breathing pauses so the piano pad blooms between stanzas
       - Deep Baritone Broadcast EQ (55Hz HPF, +2.2dB @ 115Hz, -2.0dB @ 280Hz, +1.2dB @ 3.2kHz, -14 LUFS)
@@ -349,12 +319,11 @@ def generate_chatterbox_voiceover(text):
     if not phrases:
         phrases = ["Peace comes from within.", "Do not seek it without."]
 
-    tts_groups = group_stanzas_for_tts(phrases, max_pair_chars=80)
     ref_clip = prepare_reference_voice_clip()
-    stanza_time_map = {}
+    sentence_start_times = []
     raw_generated = False
 
-    # 1. Primary: Chatterbox Nano (110M CPU, tuned per-group baritone sampling)
+    # 1. Primary: Chatterbox Nano (110M CPU, per-stanza baritone sampling without merging)
     try:
         from chatterbox.tts_turbo import ChatterboxTurboTTS
 
@@ -368,11 +337,12 @@ def generate_chatterbox_voiceover(text):
         sr = int(getattr(tts_model, "sr", 24000))
         segments = []
         cumulative_samples = 0
-        total_groups = len(tts_groups)
+        total_phrases = len(phrases)
 
-        for g_idx, (group_text, orig_indices) in enumerate(tts_groups):
-            group_start_sec = VO_START_DELAY + (cumulative_samples / float(sr))
-            print(f"Synthesizing group {g_idx+1}/{total_groups} (stanzas {orig_indices}, starts at {group_start_sec:.2f}s): {group_text}")
+        for i, phrase in enumerate(phrases):
+            sent_start_sec = round(VO_START_DELAY + (cumulative_samples / float(sr)), 2)
+            sentence_start_times.append(sent_start_sec)
+            print(f"Synthesizing stanza {i+1}/{total_phrases} (starts at {sent_start_sec:.2f}s): {phrase}")
 
             gen_kwargs = {
                 "temperature": 0.60,
@@ -383,12 +353,12 @@ def generate_chatterbox_voiceover(text):
                 gen_kwargs["audio_prompt_path"] = ref_clip
 
             try:
-                wav_tensor = tts_model.generate(group_text, **gen_kwargs)
+                wav_tensor = tts_model.generate(phrase, **gen_kwargs)
             except TypeError:
                 if ref_clip and os.path.exists(ref_clip):
-                    wav_tensor = tts_model.generate(group_text, audio_prompt_path=ref_clip)
+                    wav_tensor = tts_model.generate(phrase, audio_prompt_path=ref_clip)
                 else:
-                    wav_tensor = tts_model.generate(group_text)
+                    wav_tensor = tts_model.generate(phrase)
 
             wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
 
@@ -401,23 +371,11 @@ def generate_chatterbox_voiceover(text):
                 wav_np = wav_np[s0:s1]
 
             faded = apply_edge_fade(wav_np, sr=sr, fade_ms=20)
-            clip_dur_sec = len(faded) / float(sr)
-
-            if len(orig_indices) == 1:
-                stanza_time_map[orig_indices[0]] = round(group_start_sec, 2)
-            else:
-                lens = [max(len(phrases[k]), 1) for k in orig_indices]
-                total_len = sum(lens)
-                elapsed_chars = 0.0
-                for k, l_val in zip(orig_indices, lens):
-                    stanza_time_map[k] = round(group_start_sec + (elapsed_chars / total_len) * clip_dur_sec, 2)
-                    elapsed_chars += l_val
-
             segments.append(faded)
             cumulative_samples += len(faded)
 
-            if g_idx < total_groups - 1:
-                next_is_final = (g_idx + 1 == total_groups - 1)
+            if i < total_phrases - 1:
+                next_is_final = (i + 1 == total_phrases - 1)
                 pause_sec = 1.05 if next_is_final else 0.78
                 pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
                 segments.append(pause_samples)
@@ -434,7 +392,7 @@ def generate_chatterbox_voiceover(text):
 
     # 2. Fallback: Edge-TTS Neural
     if not raw_generated:
-        stanza_time_map = {}
+        sentence_start_times = []
         try:
             import edge_tts
             is_female = ("female" in DEFAULT_VOICE_GENDER)
@@ -485,9 +443,7 @@ def generate_chatterbox_voiceover(text):
             "voice.mp3"
         ], check=True)
 
-    if len(stanza_time_map) == len(phrases):
-        sentence_start_times = [stanza_time_map[i] for i in range(len(phrases))]
-    else:
+    if len(sentence_start_times) != len(phrases):
         vo_dur = get_duration("voice.mp3")
         total_chars = max(sum(len(p) for p in phrases), 1)
         elapsed = 0.0
