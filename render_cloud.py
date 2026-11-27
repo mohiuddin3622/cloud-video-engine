@@ -56,12 +56,14 @@ FREESOUND_API_KEY = os.environ.get("FREESOUND_API_KEY", "").strip()
 MAKE_WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
 
 # Auto-reference voice gender used ONLY if no voice_ref.wav / voice_ref.mp3 is uploaded in repo root
-# Options: "female" (AvaMultilingual) or "male" (AndrewMultilingual)
-DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "female")).strip().lower()
+# Options: "male" (en-GB-RyanNeural seed) or "female" (en-US-AvaMultilingualNeural seed)
+DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
 
-VO_START_DELAY = 2.0      # Voiceover starts at 2.0 seconds (change to 0.6 for a faster hook)
-EXTRA_TAIL_SECONDS = 4.0  # Extra 4.0 seconds of calm ASMR + Piano after voiceover finishes
-FADE_DURATION = 1.5       # Smooth 1.5s fade-out at the very end
+# Studio Timing & Mix Controls
+VO_START_DELAY = 0.30      # Instant emotional entry (300ms)
+EXTRA_TAIL_SECONDS = 2.8   # Clean ambient chord tail after voiceover finishes
+FADE_DURATION = 1.5        # Smooth 1.5s fade-out at the very end
+ASMR_VOLUME = 0.05         # Ultra-subtle ASMR bed (set to 0.00 for pure felt-piano)
 
 ASMR_QUERY_MAP = {
     "rain": "gentle rain falling window ambient asmr",
@@ -77,6 +79,7 @@ PARALINGUISTIC_TAG_RE = re.compile(
     r'\[(?:sigh|gasp|chuckle|laugh|cough|clear throat|groan|sniff|shush)\]',
     flags=re.IGNORECASE
 )
+
 
 def ensure_assets():
     """Downloads Classic Poetic Book Serif Font (Crimson Text / Lora / Cormorant Garamond)."""
@@ -98,6 +101,7 @@ def ensure_assets():
             except Exception as e:
                 print(f"Font attempt skipped: {e}")
 
+
 def get_quote_font_path():
     """Returns PoetrySerif.ttf or EBGaramond if available, otherwise DejaVuSerif."""
     candidates = [
@@ -112,10 +116,12 @@ def get_quote_font_path():
             return path
     return "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
 
+
 def strip_audio_tags(text):
     """Strips Chatterbox sound tags like [sigh] / [gasp] so they play in audio but never print on screen."""
     cleaned = PARALINGUISTIC_TAG_RE.sub("", text)
     return re.sub(r'[ \t]{2,}', ' ', cleaned).strip()
+
 
 def prepare_poetic_lines(text):
     """
@@ -159,6 +165,7 @@ def prepare_poetic_lines(text):
     total_height = max(line_height, current_y - line_height)
     return line_items, total_height
 
+
 def get_duration(filename):
     try:
         cmd = [
@@ -168,6 +175,17 @@ def get_duration(filename):
         return float(subprocess.check_output(cmd).decode().strip())
     except Exception:
         return 10.0
+
+
+def apply_edge_fade(samples, sr=24000, fade_ms=20):
+    """Applies a 20ms fade-in/out to eliminate clicks between sentences."""
+    audio = samples.astype(np.float32)
+    n = min(int(sr * (fade_ms / 1000.0)), len(audio) // 4)
+    if n > 1:
+        audio[:n] *= np.linspace(0.0, 1.0, n, dtype=np.float32)
+        audio[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
+    return audio
+
 
 def prepare_reference_voice_clip():
     """
@@ -186,21 +204,21 @@ def prepare_reference_voice_clip():
         subprocess.run([
             "ffmpeg", "-y", "-i", found,
             "-t", "14", "-ar", "24000", "-ac", "1",
-            "-af", "highpass=f=60,silenceremove=start_periods=1:start_threshold=-45dB",
+            "-af", "highpass=f=70,silenceremove=start_periods=1:start_threshold=-45dB",
             "voice_ref_24k.wav"
         ], check=True)
         return "voice_ref_24k.wav"
 
     try:
         import edge_tts
-        is_male = ("male" in DEFAULT_VOICE_GENDER and "female" not in DEFAULT_VOICE_GENDER)
-        seed_voice = "en-US-AndrewMultilingualNeural" if is_male else "en-US-AvaMultilingualNeural"
+        is_female = ("female" in DEFAULT_VOICE_GENDER)
+        seed_voice = "en-US-AvaMultilingualNeural" if is_female else "en-GB-RyanNeural"
         seed_text = (
             "Sometimes the quietest moments in life carry the deepest meaning. "
             "Take a slow breath, let the noise fade away, and listen closely to what your heart has been trying to tell you."
         )
         print(f"No voice_ref.wav found in repo root. Creating auto-reference seed with {seed_voice}...")
-        communicate = edge_tts.Communicate(seed_text, voice=seed_voice, rate="-6%", pitch="-2Hz")
+        communicate = edge_tts.Communicate(seed_text, voice=seed_voice, rate="-10%", pitch="-2Hz")
         asyncio.run(communicate.save("seed_ref.mp3"))
         subprocess.run([
             "ffmpeg", "-y", "-i", "seed_ref.mp3",
@@ -214,23 +232,24 @@ def prepare_reference_voice_clip():
 
     return None
 
+
 def generate_chatterbox_voiceover(text):
     """
-    Single-Pass Chatterbox Nano emotional voiceover:
-      - Feeds the full quote in ONE continuous pass (natural human breaths, zero choppy dead-air gaps)
-      - Supports inline paralinguistic tags ([sigh], [gasp], [chuckle], [shush], [sniff])
-      - Falls back to Single-Pass Edge-TTS Multilingual Neural if Chatterbox fails
-      - Applies warm close-mic binaural studio mastering + loudness normalization
+    Studio-grade Chatterbox Nano voiceover:
+      - Per-sentence passes with tuned sampling (prevents wheeze/drift artifacts)
+      - 0.78s-1.05s natural breathing pauses so the piano pad blooms between lines
+      - Mono-centered broadcast EQ, compression, and -14 LUFS loudness mastering
     """
     ensure_assets()
-    spoken_text = re.sub(r'\s+', ' ', text.replace("\r", " ").replace("\n", " ")).strip()
-    if not spoken_text:
-        spoken_text = "Peace comes from within. Do not seek it without."
+    cleaned_raw = text.replace("\r", "").strip()
+    sentences = [s.strip() for s in re.split(r'(?<=[.!?])\s+|\n+', cleaned_raw) if s.strip()]
+    if not sentences:
+        sentences = ["Peace comes from within.", "Do not seek it without."]
 
     ref_clip = prepare_reference_voice_clip()
     raw_generated = False
 
-    # 1. Primary: Chatterbox Nano (110M CPU, single continuous emotional pass)
+    # 1. Primary: Chatterbox Nano (110M CPU, tuned per-sentence sampling)
     try:
         from chatterbox.tts_turbo import ChatterboxTurboTTS
 
@@ -241,36 +260,64 @@ def generate_chatterbox_voiceover(text):
             print("nano=True not found in installed version; falling back to ChatterboxTurboTTS(device='cpu')...")
             tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
 
-        if ref_clip and os.path.exists(ref_clip):
-            wav_tensor = tts_model.generate(spoken_text, audio_prompt_path=ref_clip)
-        else:
-            wav_tensor = tts_model.generate(spoken_text)
-
-        wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
         sr = int(getattr(tts_model, "sr", 24000))
-        # Append 0.70s silence pad so studio room reverb tail decays naturally without clipping
-        padded_wav = np.concatenate([wav_np, np.zeros(int(sr * 0.70), dtype=np.float32)])
-        sf.write("voice_raw.wav", padded_wav, sr)
+        segments = []
+
+        for idx, sent in enumerate(sentences):
+            gen_kwargs = {
+                "temperature": 0.65,
+                "top_p": 0.90,
+                "repetition_penalty": 1.15,
+            }
+            if ref_clip and os.path.exists(ref_clip):
+                gen_kwargs["audio_prompt_path"] = ref_clip
+
+            try:
+                wav_tensor = tts_model.generate(sent, **gen_kwargs)
+            except TypeError:
+                if ref_clip and os.path.exists(ref_clip):
+                    wav_tensor = tts_model.generate(sent, audio_prompt_path=ref_clip)
+                else:
+                    wav_tensor = tts_model.generate(sent)
+
+            wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
+
+            # Trim excess leading/trailing silence per chunk, then apply 20ms anti-click fade
+            non_silent = np.where(np.abs(wav_np) > 0.008)[0]
+            if len(non_silent) > 0:
+                pad = int(sr * 0.06)
+                s0 = max(0, non_silent[0] - pad)
+                s1 = min(len(wav_np), non_silent[-1] + pad)
+                wav_np = wav_np[s0:s1]
+
+            segments.append(apply_edge_fade(wav_np, sr=sr, fade_ms=20))
+
+            if idx < len(sentences) - 1:
+                # Let the ambient piano breathe naturally between lines (longer breath before final line)
+                pause_sec = 1.05 if (idx + 1 == len(sentences) - 1) else 0.78
+                segments.append(np.zeros(int(sr * pause_sec), dtype=np.float32))
+
+        segments.append(np.zeros(int(sr * 0.40), dtype=np.float32))
+        sf.write("voice_raw.wav", np.concatenate(segments), sr)
 
         if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
-            print("Generated single-pass Chatterbox Nano emotional voiceover successfully!")
+            print("Generated clean studio Chatterbox Nano voiceover successfully!")
             raw_generated = True
     except Exception as e:
-        print(f"Chatterbox Nano warning ({e}), falling back to Single-Pass Edge-TTS Multilingual...")
+        print(f"Chatterbox Nano warning ({e}), falling back to Edge-TTS...")
 
-    # 2. Fallback: Single-Pass Edge-TTS Multilingual Neural (natural conversational inhales)
+    # 2. Fallback: Edge-TTS Neural
     if not raw_generated:
         try:
             import edge_tts
-            is_male = ("male" in DEFAULT_VOICE_GENDER and "female" not in DEFAULT_VOICE_GENDER)
-            fb_voice = "en-US-AndrewMultilingualNeural" if is_male else "en-US-AvaMultilingualNeural"
-            clean_fb_text = strip_audio_tags(spoken_text)
-            print(f"Generating single-pass voiceover via Edge-TTS ({fb_voice})...")
-            communicate = edge_tts.Communicate(clean_fb_text, voice=fb_voice, rate="-8%", pitch="-2Hz")
+            is_female = ("female" in DEFAULT_VOICE_GENDER)
+            fb_voice = "en-US-AvaMultilingualNeural" if is_female else "en-GB-RyanNeural"
+            clean_fb = strip_audio_tags(" ... ".join(sentences))
+            print(f"Generating fallback voiceover via Edge-TTS ({fb_voice})...")
+            communicate = edge_tts.Communicate(clean_fb, voice=fb_voice, rate="-10%", pitch="-2Hz")
             asyncio.run(communicate.save("voice_edge.mp3"))
             subprocess.run([
                 "ffmpeg", "-y", "-i", "voice_edge.mp3",
-                "-af", "apad=pad_dur=0.70",
                 "-ar", "24000", "-ac", "1", "voice_raw.wav"
             ], check=True)
             if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
@@ -278,21 +325,21 @@ def generate_chatterbox_voiceover(text):
         except Exception as e2:
             print(f"Fallback TTS failed: {e2}")
 
-    # 3. Warm Close-Mic Binaural Studio Mastering Chain
+    # 3. Mono-Centered Close-Mic Broadcast Warmth Chain (zero phase delay, zero metallic echo)
     if raw_generated:
         try:
             subprocess.run([
                 "ffmpeg", "-y", "-i", "voice_raw.wav",
                 "-af", (
-                    "aformat=sample_rates=44100:channel_layouts=stereo,"
-                    "highpass=f=65,"
-                    "equalizer=f=135:width_type=o:w=1.5:g=2.5,"
-                    "equalizer=f=6400:width_type=o:w=1.5:g=-3.0,"
-                    "lowpass=f=9000,"
-                    "aecho=0.90:0.90:85|170:0.10|0.05,"
-                    "adelay=0|10,"
-                    "afade=t=in:st=0:d=0.10,"
-                    "loudnorm=I=-15:TP=-1.5:LRA=9"
+                    "aformat=sample_rates=44100:channel_layouts=mono,"
+                    "highpass=f=75,"
+                    "equalizer=f=180:width_type=o:w=1.2:g=2.5,"
+                    "equalizer=f=320:width_type=o:w=1.0:g=-1.5,"
+                    "equalizer=f=6500:width_type=o:w=1.4:g=-3.0,"
+                    "treble=g=1.8:f=10500,"
+                    "acompressor=threshold=0.125:ratio=2.5:attack=15:release=180:makeup=1.25,"
+                    "loudnorm=I=-14:TP=-1.5:LRA=7,"
+                    "pan=stereo|c0=c0|c1=c0"
                 ),
                 "-ar", "44100", "-ac", "2",
                 "voice.mp3"
@@ -313,12 +360,14 @@ def generate_chatterbox_voiceover(text):
     ], check=True)
     return False
 
+
 def detect_niche_keyword():
     combined = f"{niche} {search_keyword}".lower()
     for key in ASMR_QUERY_MAP:
         if key in combined:
             return key
     return "rain"
+
 
 def download_visual_background(target_duration):
     if PIXABAY_API_KEY:
@@ -391,8 +440,9 @@ def download_visual_background(target_duration):
         "raw_video.mp4"
     ], check=True)
 
+
 def fetch_asmr_audio(matched_key, target_duration):
-    if FREESOUND_API_KEY:
+    if FREESOUND_API_KEY and ASMR_VOLUME > 0:
         try:
             query = urllib.parse.quote(ASMR_QUERY_MAP.get(matched_key, f"{search_keyword} ambient"))
             url = (
@@ -420,6 +470,7 @@ def fetch_asmr_audio(matched_key, target_duration):
         "-af", "bandpass=f=900:width_type=h:w=700,tremolo=f=0.4:d=0.35,extrastereo=m=2.0",
         "asmr.mp3"
     ], check=True)
+
 
 def fetch_relaxing_piano(target_duration):
     """Automatically detects your uploaded custom piano.mp3 (or any custom MP3) before falling back to Freesound."""
@@ -481,13 +532,15 @@ def fetch_relaxing_piano(target_duration):
     ], check=True)
     return "synth_piano.mp3"
 
+
 def render_ffmpeg(piano_file, vo_duration, total_duration):
     line_items, total_height = prepare_poetic_lines(overlay_text)
     quote_font = get_quote_font_path()
 
-    fade_start = total_duration - FADE_DURATION
-    text_fade_start = total_duration - FADE_DURATION
-    text_fade_end = total_duration - 0.2
+    fade_start = max(total_duration - FADE_DURATION, 1.0)
+    text_fade_start = fade_start
+    text_fade_end = max(total_duration - 0.2, text_fade_start + 0.1)
+    text_fade_len = max(text_fade_end - text_fade_start, 0.1)
 
     raw_vid_duration = get_duration("raw_video.mp4")
     if 0.5 < raw_vid_duration < total_duration:
@@ -496,41 +549,20 @@ def render_ffmpeg(piano_file, vo_duration, total_duration):
     else:
         pts_multiplier = 1.0
 
-    vo_start = VO_START_DELAY
-    vo_end = vo_start + vo_duration + 0.3
-    adelay_ms = int(vo_start * 1000)
-
-    # Smooth 0.50s pre-voice ducking ramp & 1.20s post-voice instrumental swell
-    duck_ramp = 0.50
-    swell_ramp = 1.20
-    duck_start = max(0.0, round(vo_start - duck_ramp, 2))
-    swell_end = round(vo_end + swell_ramp, 2)
-
-    piano_vol_expr = (
-        f"if(lt(t,{duck_start:.2f}),0.35,"
-        f"if(lt(t,{vo_start:.2f}),0.35-0.19*((t-{duck_start:.2f})/{duck_ramp:.2f}),"
-        f"if(lt(t,{vo_end:.2f}),0.16,"
-        f"if(lt(t,{swell_end:.2f}),0.16+0.19*((t-{vo_end:.2f})/{swell_ramp:.2f}),0.35))))"
-    )
-    asmr_vol_expr = (
-        f"if(lt(t,{duck_start:.2f}),0.42,"
-        f"if(lt(t,{vo_start:.2f}),0.42-0.22*((t-{duck_start:.2f})/{duck_ramp:.2f}),"
-        f"if(lt(t,{vo_end:.2f}),0.20,"
-        f"if(lt(t,{swell_end:.2f}),0.20+0.22*((t-{vo_end:.2f})/{swell_ramp:.2f}),0.42))))"
-    )
+    adelay_ms = int(VO_START_DELAY * 1000)
 
     piano_duration = get_duration(piano_file)
     piano_start = random.uniform(0, piano_duration - total_duration - 1) if piano_duration > (total_duration + 4) else 0
 
     drawtext_chain = []
     for idx, (fname, rel_y) in enumerate(line_items):
-        start_t = 0.5 + (idx * 0.35)
-        fade_in_end = start_t + 0.85
+        start_t = 0.25 + (idx * 0.35)
+        fade_in_end = start_t + 0.80
         line_alpha = (
             f"if(lt(t,{start_t:.2f}),0,"
-            f"if(lt(t,{fade_in_end:.2f}),(t-{start_t:.2f})/0.85,"
+            f"if(lt(t,{fade_in_end:.2f}),(t-{start_t:.2f})/0.80,"
             f"if(lt(t,{text_fade_start:.2f}),1,"
-            f"if(lt(t,{text_fade_end:.2f}),({text_fade_end:.2f}-t)/1.3,0))))"
+            f"if(lt(t,{text_fade_end:.2f}),({text_fade_end:.2f}-t)/{text_fade_len:.2f},0))))"
         )
         y_offset = f"(h-{total_height})/2-70+{rel_y}"
         drawtext_chain.append(
@@ -560,17 +592,27 @@ def render_ffmpeg(piano_file, vo_duration, total_duration):
         f"fade=t=out:st={fade_start:.2f}:d={FADE_DURATION}[v]"
     )
 
-    # Smooth ducking + 3D Binaural Stereo Drift (0.08Hz / 12.5s cycle) on [asmr] + dynamic adelay
+    # Studio Sidechain Vocal-Pocket Mix:
+    # 1. Centered mono-mastered voice split into main path + sidechain detector
+    # 2. Felt-piano gets a -4.5dB midrange vocal pocket (1200Hz), stereo width, and automatic sidechain ducking
+    # 3. ASMR rain layer sits at ASMR_VOLUME (0.05 default; set 0.00 at top for pure piano) with 0.08Hz 3D drift
     a_filter = (
+        f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+        f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
+        f"asplit=2[voice_main][voice_sc];"
         f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"lowpass=f=3000,volume='{piano_vol_expr}':eval=frame[piano];"
+        f"highpass=f=45,"
+        f"equalizer=f=1200:width_type=o:w=1.8:g=-4.5,"
+        f"lowpass=f=4200,"
+        f"extrastereo=m=1.30,"
+        f"volume=0.34[piano_eq];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.03:ratio=5:attack=35:release=600:makeup=1[piano_ducked];"
         f"[2:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
-        f"volume='{asmr_vol_expr}':eval=frame[asmr];"
-        f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f}[voice];"
-        f"[piano][asmr][voice]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
-        f"afade=t=in:st=0:d=1.0,"
+        f"volume={ASMR_VOLUME:.2f}[asmr_soft];"
+        f"[piano_ducked][asmr_soft][voice_main]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
+        f"alimiter=limit=0.95,"
+        f"afade=t=in:st=0:d=0.35,"
         f"afade=t=out:st={fade_start:.2f}:d={FADE_DURATION}[a]"
     )
 
@@ -591,6 +633,7 @@ def render_ffmpeg(piano_file, vo_duration, total_duration):
         "final_output.mp4"
     ]
     subprocess.run(cmd, check=True)
+
 
 def upload_video_with_fallback():
     try:
@@ -627,23 +670,24 @@ def upload_video_with_fallback():
         )
         return r.text.strip()
 
+
 def main():
     matched_key = detect_niche_keyword()
 
-    # Step 1: Generate Single-Pass Chatterbox Nano Voiceover FIRST so we know its exact length
+    # Step 1: Generate Studio Chatterbox Nano Voiceover FIRST so we know its exact length
     generate_chatterbox_voiceover(overlay_text)
     vo_duration = get_duration("voice.mp3")
 
-    # Step 2: Calculate Dynamic Total Video Duration = intro + full voiceover + 4.0s extra tail
+    # Step 2: Calculate Dynamic Total Video Duration = 0.30s entry + full voiceover + 2.8s ambient tail
     total_duration = max(12.0, round(VO_START_DELAY + vo_duration + EXTRA_TAIL_SECONDS, 2))
-    print(f"Voiceover length: {vo_duration:.2f}s -> Dynamic Total Video Duration set to: {total_duration:.2f}s (includes +4.0s tail)")
+    print(f"Voiceover length: {vo_duration:.2f}s -> Dynamic Total Video Duration set to: {total_duration:.2f}s")
 
     # Step 3: Download/generate visual & audio tracks matched to total_duration
     download_visual_background(total_duration)
     fetch_asmr_audio(matched_key, total_duration)
     piano_file = fetch_relaxing_piano(total_duration)
 
-    # Step 4: Render final video with left-aligned poetic layout and upgraded audio mix
+    # Step 4: Render final video with Studio Sidechain Vocal-Pocket Audio Mix
     render_ffmpeg(piano_file, vo_duration, total_duration)
 
     video_url = upload_video_with_fallback()
@@ -658,6 +702,7 @@ def main():
         print(f"Sent webhook to Make.com successfully! Status: {resp.status_code}")
     else:
         print("Warning: MAKE_WEBHOOK_URL is not set or invalid; skipped Make webhook.")
+
 
 if __name__ == "__main__":
     main()
