@@ -10,19 +10,8 @@ import textwrap
 import requests
 import subprocess
 
-# Auto-install kokoro-onnx and soundfile if missing in workflow YAML
-try:
-    import soundfile as sf
-    import numpy as np
-    from kokoro_onnx import Kokoro
-except ImportError:
-    subprocess.run([
-        sys.executable, "-m", "pip", "install",
-        "kokoro-onnx", "soundfile", "numpy", "edge-tts", "gTTS"
-    ], check=True)
-    import soundfile as sf
-    import numpy as np
-    from kokoro_onnx import Kokoro
+import soundfile as sf
+import numpy as np
 
 # 1. Auto-sanitize CLOUDINARY_URL BEFORE importing cloudinary!
 raw_cloud_url = os.environ.get("CLOUDINARY_URL", "").strip()
@@ -66,7 +55,11 @@ PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 FREESOUND_API_KEY = os.environ.get("FREESOUND_API_KEY", "").strip()
 MAKE_WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
 
-VO_START_DELAY = 2.0      # Voiceover starts at 2.0 seconds
+# Auto-reference voice gender used ONLY if no voice_ref.wav / voice_ref.mp3 is uploaded in repo root
+# Options: "female" (AvaMultilingual) or "male" (AndrewMultilingual)
+DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "female")).strip().lower()
+
+VO_START_DELAY = 2.0      # Voiceover starts at 2.0 seconds (change to 0.6 for a faster hook)
 EXTRA_TAIL_SECONDS = 4.0  # Extra 4.0 seconds of calm ASMR + Piano after voiceover finishes
 FADE_DURATION = 1.5       # Smooth 1.5s fade-out at the very end
 
@@ -80,26 +73,14 @@ ASMR_QUERY_MAP = {
     "snow": "soft winter wind snow ambient"
 }
 
+PARALINGUISTIC_TAG_RE = re.compile(
+    r'\[(?:sigh|gasp|chuckle|laugh|cough|clear throat|groan|sniff|shush)\]',
+    flags=re.IGNORECASE
+)
+
 def ensure_assets():
-    """Downloads Kokoro-82M ONNX models and Classic Poetic Book Serif Font (Crimson Text / EB Garamond)."""
-    model_path = "kokoro-v1.0.int8.onnx"
-    voices_path = "voices-v1.0.bin"
+    """Downloads Classic Poetic Book Serif Font (Crimson Text / Lora / Cormorant Garamond)."""
     font_path = "PoetrySerif.ttf"
-
-    if not os.path.exists(model_path) or os.path.getsize(model_path) < 10_000_000:
-        print("Downloading Kokoro-82M int8 model...")
-        url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx"
-        r = requests.get(url, timeout=120)
-        with open(model_path, "wb") as f:
-            f.write(r.content)
-
-    if not os.path.exists(voices_path) or os.path.getsize(voices_path) < 1_000_000:
-        print("Downloading Kokoro-82M voices pack...")
-        url = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
-        r = requests.get(url, timeout=60)
-        with open(voices_path, "wb") as f:
-            f.write(r.content)
-
     if not os.path.exists(font_path) or os.path.getsize(font_path) < 40_000:
         font_urls = [
             "https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Regular.ttf",
@@ -117,8 +98,6 @@ def ensure_assets():
             except Exception as e:
                 print(f"Font attempt skipped: {e}")
 
-    return model_path, voices_path
-
 def get_quote_font_path():
     """Returns PoetrySerif.ttf or EBGaramond if available, otherwise DejaVuSerif."""
     candidates = [
@@ -133,12 +112,19 @@ def get_quote_font_path():
             return path
     return "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
 
+def strip_audio_tags(text):
+    """Strips Chatterbox sound tags like [sigh] / [gasp] so they play in audio but never print on screen."""
+    cleaned = PARALINGUISTIC_TAG_RE.sub("", text)
+    return re.sub(r'[ \t]{2,}', ' ', cleaned).strip()
+
 def prepare_poetic_lines(text):
     """
     Formats overlay_text into left-aligned poetic lines & stanzas.
     Returns a list of (filename, relative_y_offset) tuples and total_block_height.
     """
-    cleaned = text.replace("\r", "").replace("\u2028", "\n").replace("\u2029", "\n").strip()
+    cleaned = strip_audio_tags(
+        text.replace("\r", "").replace("\u2028", "\n").replace("\u2029", "\n").strip()
+    )
     if not cleaned:
         cleaned = "Peace comes from within.\nDo not seek it without."
 
@@ -183,69 +169,116 @@ def get_duration(filename):
     except Exception:
         return 10.0
 
-def generate_kokoro_asmr_voiceover(text):
+def prepare_reference_voice_clip():
     """
-    Generates an ultra-realistic voiceover by blending 55% af_nicole (breathy ASMR whisper)
-    + 45% af_heart (warm emotional depth), with a 1.1s meditative silence gap between sentences.
+    Detects your uploaded 10-14s voice_ref.wav / voice_ref.mp3 in the repo root and converts
+    it to 24kHz mono WAV for Chatterbox Nano zero-shot voice cloning.
+    If no reference clip is uploaded yet, auto-generates a clean 10s studio voice seed.
     """
-    raw_chunks = re.split(r'(?<=[.!?])\s+|\n+', text.replace("\r", ""))
-    phrases = [c.strip() for c in raw_chunks if c.strip()]
-    if not phrases:
-        phrases = ["Peace comes from within."]
+    candidates = [
+        "voice_ref.wav", "voice_ref.mp3", "voice_ref.m4a",
+        "ref.wav", "ref.mp3", "audio/voice_ref.wav", "audio/voice_ref.mp3"
+    ]
+    found = next((c for c in candidates if os.path.exists(c) and os.path.getsize(c) > 5000), None)
 
-    raw_generated = False
+    if found:
+        print(f"Cloning custom reference voice clip: {found}")
+        subprocess.run([
+            "ffmpeg", "-y", "-i", found,
+            "-t", "14", "-ar", "24000", "-ac", "1",
+            "-af", "highpass=f=60,silenceremove=start_periods=1:start_threshold=-45dB",
+            "voice_ref_24k.wav"
+        ], check=True)
+        return "voice_ref_24k.wav"
 
     try:
-        model_path, voices_path = ensure_assets()
-        kokoro = Kokoro(model_path, voices_path)
+        import edge_tts
+        is_male = ("male" in DEFAULT_VOICE_GENDER and "female" not in DEFAULT_VOICE_GENDER)
+        seed_voice = "en-US-AndrewMultilingualNeural" if is_male else "en-US-AvaMultilingualNeural"
+        seed_text = (
+            "Sometimes the quietest moments in life carry the deepest meaning. "
+            "Take a slow breath, let the noise fade away, and listen closely to what your heart has been trying to tell you."
+        )
+        print(f"No voice_ref.wav found in repo root. Creating auto-reference seed with {seed_voice}...")
+        communicate = edge_tts.Communicate(seed_text, voice=seed_voice, rate="-6%", pitch="-2Hz")
+        asyncio.run(communicate.save("seed_ref.mp3"))
+        subprocess.run([
+            "ffmpeg", "-y", "-i", "seed_ref.mp3",
+            "-t", "12", "-ar", "24000", "-ac", "1",
+            "voice_ref_24k.wav"
+        ], check=True)
+        if os.path.exists("voice_ref_24k.wav") and os.path.getsize("voice_ref_24k.wav") > 5000:
+            return "voice_ref_24k.wav"
+    except Exception as e:
+        print(f"Auto-reference seed skipped: {e}")
 
+    return None
+
+def generate_chatterbox_voiceover(text):
+    """
+    Single-Pass Chatterbox Nano emotional voiceover:
+      - Feeds the full quote in ONE continuous pass (natural human breaths, zero choppy dead-air gaps)
+      - Supports inline paralinguistic tags ([sigh], [gasp], [chuckle], [shush], [sniff])
+      - Falls back to Single-Pass Edge-TTS Multilingual Neural if Chatterbox fails
+      - Applies warm close-mic binaural studio mastering + loudness normalization
+    """
+    ensure_assets()
+    spoken_text = re.sub(r'\s+', ' ', text.replace("\r", " ").replace("\n", " ")).strip()
+    if not spoken_text:
+        spoken_text = "Peace comes from within. Do not seek it without."
+
+    ref_clip = prepare_reference_voice_clip()
+    raw_generated = False
+
+    # 1. Primary: Chatterbox Nano (110M CPU, single continuous emotional pass)
+    try:
+        from chatterbox.tts_turbo import ChatterboxTurboTTS
+
+        print("Loading ResembleAI Chatterbox Nano on CPU...")
         try:
-            nicole_style = kokoro.get_voice_style("af_nicole")
-            heart_style = kokoro.get_voice_style("af_heart")
-            voice_target = (nicole_style * 0.55) + (heart_style * 0.45)
-            print("Using custom 55% af_nicole + 45% af_heart blended ASMR voice vector.")
-        except Exception:
-            voice_target = "af_nicole"
+            tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu", nano=True)
+        except TypeError:
+            print("nano=True not found in installed version; falling back to ChatterboxTurboTTS(device='cpu')...")
+            tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
 
-        audio_segments = []
-        sample_rate = 24000
+        if ref_clip and os.path.exists(ref_clip):
+            wav_tensor = tts_model.generate(spoken_text, audio_prompt_path=ref_clip)
+        else:
+            wav_tensor = tts_model.generate(spoken_text)
 
-        for i, phrase in enumerate(phrases):
-            samples, sr = kokoro.create(
-                phrase,
-                voice=voice_target,
-                speed=0.83,
-                lang="en-us"
-            )
-            sample_rate = sr
-            audio_segments.append(samples)
+        wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
+        sr = int(getattr(tts_model, "sr", 24000))
+        # Append 0.70s silence pad so studio room reverb tail decays naturally without clipping
+        padded_wav = np.concatenate([wav_np, np.zeros(int(sr * 0.70), dtype=np.float32)])
+        sf.write("voice_raw.wav", padded_wav, sr)
 
-            if i < len(phrases) - 1:
-                pause_samples = np.zeros(int(sample_rate * 1.10), dtype=np.float32)
-                audio_segments.append(pause_samples)
-
-        full_audio = np.concatenate(audio_segments)
-        sf.write("voice_raw.wav", full_audio, sample_rate)
-        if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 1000:
-            print("Generated blended Kokoro-82M ASMR voiceover successfully!")
+        if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
+            print("Generated single-pass Chatterbox Nano emotional voiceover successfully!")
             raw_generated = True
     except Exception as e:
-        print(f"Kokoro-82M error ({e}), falling back to Edge-TTS...")
+        print(f"Chatterbox Nano warning ({e}), falling back to Single-Pass Edge-TTS Multilingual...")
 
+    # 2. Fallback: Single-Pass Edge-TTS Multilingual Neural (natural conversational inhales)
     if not raw_generated:
         try:
             import edge_tts
-            communicate = edge_tts.Communicate(
-                text=" ... ".join(phrases),
-                voice="en-GB-RyanNeural",
-                rate="-12%",
-                pitch="-2Hz"
-            )
-            asyncio.run(communicate.save("voice_raw.wav"))
-            raw_generated = True
+            is_male = ("male" in DEFAULT_VOICE_GENDER and "female" not in DEFAULT_VOICE_GENDER)
+            fb_voice = "en-US-AndrewMultilingualNeural" if is_male else "en-US-AvaMultilingualNeural"
+            clean_fb_text = strip_audio_tags(spoken_text)
+            print(f"Generating single-pass voiceover via Edge-TTS ({fb_voice})...")
+            communicate = edge_tts.Communicate(clean_fb_text, voice=fb_voice, rate="-8%", pitch="-2Hz")
+            asyncio.run(communicate.save("voice_edge.mp3"))
+            subprocess.run([
+                "ffmpeg", "-y", "-i", "voice_edge.mp3",
+                "-af", "apad=pad_dur=0.70",
+                "-ar", "24000", "-ac", "1", "voice_raw.wav"
+            ], check=True)
+            if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
+                raw_generated = True
         except Exception as e2:
             print(f"Fallback TTS failed: {e2}")
 
+    # 3. Warm Close-Mic Binaural Studio Mastering Chain
     if raw_generated:
         try:
             subprocess.run([
@@ -253,12 +286,13 @@ def generate_kokoro_asmr_voiceover(text):
                 "-af", (
                     "aformat=sample_rates=44100:channel_layouts=stereo,"
                     "highpass=f=65,"
-                    "equalizer=f=130:width_type=o:w=1.5:g=3.0,"
-                    "equalizer=f=6200:width_type=o:w=1.5:g=-4.0,"
-                    "lowpass=f=8000,"
-                    "adelay=0|12,"
-                    "afade=t=in:st=0:d=0.15,"
-                    "volume=2.1"
+                    "equalizer=f=135:width_type=o:w=1.5:g=2.5,"
+                    "equalizer=f=6400:width_type=o:w=1.5:g=-3.0,"
+                    "lowpass=f=9000,"
+                    "aecho=0.90:0.90:85|170:0.10|0.05,"
+                    "adelay=0|10,"
+                    "afade=t=in:st=0:d=0.10,"
+                    "loudnorm=I=-15:TP=-1.5:LRA=9"
                 ),
                 "-ar", "44100", "-ac", "2",
                 "voice.mp3"
@@ -268,7 +302,7 @@ def generate_kokoro_asmr_voiceover(text):
             print(f"Mastering fallback: {e}")
             subprocess.run([
                 "ffmpeg", "-y", "-i", "voice_raw.wav",
-                "-af", "volume=2.0", "-ar", "44100", "-ac", "2",
+                "-af", "volume=1.6", "-ar", "44100", "-ac", "2",
                 "voice.mp3"
             ], check=True)
             return True
@@ -394,7 +428,11 @@ def fetch_relaxing_piano(target_duration):
             print(f"Using custom uploaded track: {filename}")
             return filename
 
-    excluded = {"asmr.mp3", "voice.mp3", "voice_raw.mp3", "cloud_piano.mp3", "synth_piano.mp3", "pause_gap.mp3"}
+    excluded = {
+        "asmr.mp3", "voice.mp3", "voice_raw.mp3", "voice_edge.mp3",
+        "voice_ref.mp3", "ref.mp3", "seed_ref.mp3",
+        "cloud_piano.mp3", "synth_piano.mp3", "pause_gap.mp3"
+    }
     custom_tracks = [
         f for f in (glob.glob("*.mp3") + glob.glob("music/*.mp3") + glob.glob("audio/*.mp3"))
         if os.path.basename(f) not in excluded and os.path.getsize(f) > 10000
@@ -460,12 +498,31 @@ def render_ffmpeg(piano_file, vo_duration, total_duration):
 
     vo_start = VO_START_DELAY
     vo_end = vo_start + vo_duration + 0.3
+    adelay_ms = int(vo_start * 1000)
+
+    # Smooth 0.50s pre-voice ducking ramp & 1.20s post-voice instrumental swell
+    duck_ramp = 0.50
+    swell_ramp = 1.20
+    duck_start = max(0.0, round(vo_start - duck_ramp, 2))
+    swell_end = round(vo_end + swell_ramp, 2)
+
+    piano_vol_expr = (
+        f"if(lt(t,{duck_start:.2f}),0.35,"
+        f"if(lt(t,{vo_start:.2f}),0.35-0.19*((t-{duck_start:.2f})/{duck_ramp:.2f}),"
+        f"if(lt(t,{vo_end:.2f}),0.16,"
+        f"if(lt(t,{swell_end:.2f}),0.16+0.19*((t-{vo_end:.2f})/{swell_ramp:.2f}),0.35))))"
+    )
+    asmr_vol_expr = (
+        f"if(lt(t,{duck_start:.2f}),0.42,"
+        f"if(lt(t,{vo_start:.2f}),0.42-0.22*((t-{duck_start:.2f})/{duck_ramp:.2f}),"
+        f"if(lt(t,{vo_end:.2f}),0.20,"
+        f"if(lt(t,{swell_end:.2f}),0.20+0.22*((t-{vo_end:.2f})/{swell_ramp:.2f}),0.42))))"
+    )
 
     piano_duration = get_duration(piano_file)
     piano_start = random.uniform(0, piano_duration - total_duration - 1) if piano_duration > (total_duration + 4) else 0
 
     drawtext_chain = []
-
     for idx, (fname, rel_y) in enumerate(line_items):
         start_t = 0.5 + (idx * 0.35)
         fade_in_end = start_t + 0.85
@@ -490,7 +547,6 @@ def render_ffmpeg(piano_file, vo_duration, total_duration):
 
     drawtext_filters_str = ",".join(drawtext_chain)
 
-    # Starts immediately at Frame 0 with zero black fade-in
     v_filter = (
         f"[0:v]setpts={pts_multiplier:.4f}*(PTS-STARTPTS),"
         f"scale=1080:1920:force_original_aspect_ratio=increase,"
@@ -504,13 +560,15 @@ def render_ffmpeg(piano_file, vo_duration, total_duration):
         f"fade=t=out:st={fade_start:.2f}:d={FADE_DURATION}[v]"
     )
 
+    # Smooth ducking + 3D Binaural Stereo Drift (0.08Hz / 12.5s cycle) on [asmr] + dynamic adelay
     a_filter = (
         f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"lowpass=f=3000,volume='if(between(t,{vo_start:.2f},{vo_end:.2f}),0.16,0.35)':eval=frame[piano];"
+        f"lowpass=f=3000,volume='{piano_vol_expr}':eval=frame[piano];"
         f"[2:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"volume='if(between(t,{vo_start:.2f},{vo_end:.2f}),0.20,0.42)':eval=frame[asmr];"
+        f"apulsator=mode=sine:hz=0.08:amount=0.25,"
+        f"volume='{asmr_vol_expr}':eval=frame[asmr];"
         f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"adelay=2000|2000,apad=whole_dur={total_duration:.2f}[voice];"
+        f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f}[voice];"
         f"[piano][asmr][voice]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
         f"afade=t=in:st=0:d=1.0,"
         f"afade=t=out:st={fade_start:.2f}:d={FADE_DURATION}[a]"
@@ -572,11 +630,11 @@ def upload_video_with_fallback():
 def main():
     matched_key = detect_niche_keyword()
 
-    # Step 1: Generate Voiceover FIRST so we know its exact length
-    generate_kokoro_asmr_voiceover(overlay_text)
+    # Step 1: Generate Single-Pass Chatterbox Nano Voiceover FIRST so we know its exact length
+    generate_chatterbox_voiceover(overlay_text)
     vo_duration = get_duration("voice.mp3")
 
-    # Step 2: Calculate Dynamic Total Video Duration = 2.0s intro + full voiceover + 4.0s extra tail
+    # Step 2: Calculate Dynamic Total Video Duration = intro + full voiceover + 4.0s extra tail
     total_duration = max(12.0, round(VO_START_DELAY + vo_duration + EXTRA_TAIL_SECONDS, 2))
     print(f"Voiceover length: {vo_duration:.2f}s -> Dynamic Total Video Duration set to: {total_duration:.2f}s (includes +4.0s tail)")
 
@@ -585,7 +643,7 @@ def main():
     fetch_asmr_audio(matched_key, total_duration)
     piano_file = fetch_relaxing_piano(total_duration)
 
-    # Step 4: Render final video with left-aligned poetic layout and dynamic duration
+    # Step 4: Render final video with left-aligned poetic layout and upgraded audio mix
     render_ffmpeg(piano_file, vo_duration, total_duration)
 
     video_url = upload_video_with_fallback()
