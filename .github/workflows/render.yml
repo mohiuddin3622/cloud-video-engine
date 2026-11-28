@@ -203,7 +203,7 @@ jobs:
           ALLOW_VOICE_FALLBACK: "0"
 
           # NATURAL DELIVERY
-          VOICE_SPEED: "0.94"
+          VOICE_SPEED: "1.00"
           STANZA_PAUSE_SEC: "1.05"
           FINAL_PAUSE_SEC: "1.45"
 
