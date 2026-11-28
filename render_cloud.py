@@ -92,6 +92,13 @@ SPECTRAL_MATCH_MAX_DB = 4.5
 # Print speaker-similarity / pitch report in the Actions log.
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
+# Pace & pauses (pitch is NOT changed by the slow-down)
+# VOICE_SPEED: 1.0 = normal, 0.88 = 12% slower, 0.80 = 20% slower (below ~0.75 starts to sound processed).
+VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.88)))
+SENTENCE_PAUSE_SEC = _env_float("SENTENCE_PAUSE_SEC", 0.60)   # pause between sentences inside one stanza
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.30)       # pause between stanzas (was 0.78)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.70)  # pause before the last stanza (was 1.05)
+
 # Studio Timing & Balanced Mix Controls
 VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
 EXTRA_TAIL_SECONDS = 2.8      # Clean ambient chord tail after voiceover finishes
@@ -478,13 +485,45 @@ def median_pitch_hz(path):
         return None
 
 
+def slow_down(samples, sr, speed):
+    """Slows speech without changing pitch (ffmpeg atempo). speed < 1.0 = slower."""
+    if speed >= 0.995:
+        return samples
+    try:
+        sf.write("_slow_in.wav", samples.astype(np.float32), sr)
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", "_slow_in.wav", "-af", f"atempo={speed:.3f}", "_slow_out.wav"],
+            check=True, capture_output=True
+        )
+        out, _ = sf.read("_slow_out.wav", dtype="float32")
+        return out if out.ndim == 1 else out.mean(axis=1)
+    except Exception as e:
+        print(f"Slow-down skipped: {e}")
+        return samples
+
+
+def split_sentences(phrase):
+    """Splits a stanza into sentences so real pauses can be placed between them (tiny pieces are merged)."""
+    pieces = [p.strip() for p in re.split(r'(?<=[.!?])\s+', phrase) if p.strip()]
+    merged = []
+    for p in pieces:
+        if merged and len(merged[-1].split()) < 3:
+            merged[-1] = merged[-1] + " " + p
+        else:
+            merged.append(p)
+    if len(merged) > 1 and len(merged[-1].split()) < 3:
+        merged[-2] = merged[-2] + " " + merged[-1]
+        merged.pop()
+    return merged or [phrase]
+
+
 def generate_chatterbox_voiceover(text):
     """
     High-fidelity clone of voice_ref (Chatterbox Turbo, CPU):
       - Reference is used UNPROCESSED (no de-esser/EQ), conditioned ONCE and reused for every stanza
       - Every stanza gets VOICE_CANDIDATES takes with fixed seeds; the take closest to the reference
         speaker embedding is kept (best-of-N)
-      - 0.78s-1.05s natural breathing pauses between stanzas (unchanged)
+      - Slower pace (VOICE_SPEED) + longer pauses between sentences and stanzas
       - Light master: highpass + auto tone-match EQ toward the reference + loudness normalisation.
         The old coloring chain (5.6k/7.6k cuts, 9.2k lowpass, compressor, de-esser) is gone because it
         pushed the voice away from the reference.
@@ -535,42 +574,51 @@ def generate_chatterbox_voiceover(text):
             print(f"Synthesizing stanza {i+1}/{total_phrases} (starts at {sent_start_sec:.2f}s): {phrase}")
 
             n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
-            best_wav, best_score = None, None
+            stanza_parts = []
+            sentences = split_sentences(phrase)
 
-            for c in range(n_takes):
-                if torch is not None:
-                    torch.manual_seed(VOICE_SEED + i * 101 + c)
-                wav_tensor = tts_model.generate(
-                    phrase,
-                    temperature=VOICE_TEMPERATURE,
-                    top_p=0.95,
-                    repetition_penalty=1.18,
-                )
-                wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
+            for k, sentence in enumerate(sentences):
+                best_wav, best_score = None, None
+                for c in range(n_takes):
+                    if torch is not None:
+                        torch.manual_seed(VOICE_SEED + i * 101 + k * 13 + c)
+                    wav_tensor = tts_model.generate(
+                        sentence,
+                        temperature=VOICE_TEMPERATURE,
+                        top_p=0.95,
+                        repetition_penalty=1.18,
+                    )
+                    wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
 
-                # Trim excess leading/trailing silence per take
-                non_silent = np.where(np.abs(wav_np) > 0.008)[0]
-                if len(non_silent) > 0:
-                    pad = int(sr * 0.06)
-                    s0 = max(0, non_silent[0] - pad)
-                    s1 = min(len(wav_np), non_silent[-1] + pad)
-                    wav_np = wav_np[s0:s1]
+                    # Trim excess leading/trailing silence per take
+                    non_silent = np.where(np.abs(wav_np) > 0.008)[0]
+                    if len(non_silent) > 0:
+                        pad = int(sr * 0.06)
+                        s0 = max(0, non_silent[0] - pad)
+                        s1 = min(len(wav_np), non_silent[-1] + pad)
+                        wav_np = wav_np[s0:s1]
 
-                score = voice_similarity(tts_model, ref_emb, wav_np, sr)
-                print(f"   take {c+1}/{n_takes}: speaker similarity = {score if score is None else round(score, 4)}")
-                if best_wav is None or (score is not None and (best_score is None or score > best_score)):
-                    best_wav, best_score = wav_np, score
+                    score = voice_similarity(tts_model, ref_emb, wav_np, sr)
+                    print(f"   take {c+1}/{n_takes}: speaker similarity = {score if score is None else round(score, 4)}")
+                    if best_wav is None or (score is not None and (best_score is None or score > best_score)):
+                        best_wav, best_score = wav_np, score
 
-            if best_score is not None:
-                similarities.append(best_score)
+                if best_score is not None:
+                    similarities.append(best_score)
 
-            faded = apply_edge_fade(best_wav, sr=sr, fade_ms=20)
+                # Slow the chosen take (pitch unchanged), then de-click and add the sentence pause
+                best_wav = slow_down(best_wav, sr, VOICE_SPEED)
+                stanza_parts.append(apply_edge_fade(best_wav, sr=sr, fade_ms=20))
+                if k < len(sentences) - 1:
+                    stanza_parts.append(np.zeros(int(sr * SENTENCE_PAUSE_SEC), dtype=np.float32))
+
+            faded = np.concatenate(stanza_parts)
             segments.append(faded)
             cumulative_samples += len(faded)
 
             if i < total_phrases - 1:
                 next_is_final = (i + 1 == total_phrases - 1)
-                pause_sec = 1.05 if next_is_final else 0.78
+                pause_sec = FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
                 pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
                 segments.append(pause_samples)
                 cumulative_samples += len(pause_samples)
