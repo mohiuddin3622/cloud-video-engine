@@ -59,14 +59,12 @@ MAKE_WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
 # Options: "male" (en-GB-RyanNeural seed) or "female" (en-US-AvaMultilingualNeural seed)
 DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
 
-# Studio Timing & Lighter Whisper-Voice Mix Controls
+# Studio Timing & Deep-Baritone Mix Controls
 VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
 EXTRA_TAIL_SECONDS = 2.8      # Clean ambient chord tail after voiceover finishes
 AUDIO_FADE_DURATION = 1.50    # Smooth 1.50s audio fade-out so piano & rain end softly
 VIDEO_FADE_DURATION = 0.35    # 0.35s micro-dissolve for seamless infinite-looping (+1.15s reading time)
 ASMR_VOLUME = 0.05            # Ultra-subtle ASMR bed (set to 0.00 for pure felt-piano)
-WHISPER_AMOUNT = 0.22         # Breathy whisper air (0.14 = subtle, 0.22 = balanced, 0.32 = strong ASMR whisper)
-VOICE_PITCH_FACTOR = 1.08     # Pitch lift (1.00 = original deep voice, 1.06 = slightly lighter, 1.10 = noticeably lighter)
 
 # Strict filter to reject CGI, 3D renders, cartoons, AI, and abstract loops on Pixabay
 BANNED_VISUAL_TAGS = {
@@ -259,10 +257,9 @@ def apply_edge_fade(samples, sr=24000, fade_ms=20):
 
 def prepare_reference_voice_clip():
     """
-    Detects your uploaded voice_ref.mp3 / voice_ref.wav in the repo root and slices the
-    lighter, clearer opening 10 seconds (0:00-0:10) with a 90Hz highpass to reduce sub-bass
-    boominess before Chatterbox Nano cloning.
-    Falls back to an Edge-TTS seed only if no custom reference clip is uploaded.
+    Detects your uploaded voice_ref.mp3 / voice_ref.wav in the repo root and slices a clean
+    10-second 24kHz mono WAV (starting at 0:08 for clips >=20s to capture steady speech without
+    opening pauses or silenceremove clipping). Falls back to an Edge-TTS seed if none is uploaded.
     """
     candidates = [
         "voice_ref.wav", "voice_ref.mp3", "voice_ref.m4a",
@@ -272,10 +269,12 @@ def prepare_reference_voice_clip():
 
     if found:
         print(f"Cloning custom reference voice clip: {found}")
+        ref_dur = get_duration(found)
+        start_sec = "8" if ref_dur >= 20.0 else "0"
         subprocess.run([
-            "ffmpeg", "-y", "-ss", "0", "-i", found,
+            "ffmpeg", "-y", "-ss", start_sec, "-i", found,
             "-t", "10", "-ar", "24000", "-ac", "1",
-            "-af", "highpass=f=90",
+            "-af", "highpass=f=55",
             "voice_ref_24k.wav"
         ], check=True)
         return "voice_ref_24k.wav"
@@ -306,12 +305,11 @@ def prepare_reference_voice_clip():
 
 def generate_chatterbox_voiceover(text):
     """
-    Lighter Soft-Whispered Chatterbox Nano voiceover + exact stanza timestamps:
+    Natural Deep-Baritone Chatterbox Nano voiceover + exact stanza timestamps:
       - Synthesizes every stanza individually (no short-line merging)
-      - Expressive sampling (temperature=0.78, top_p=0.95, repetition_penalty=1.18)
+      - Restored natural expressive sampling (temperature=0.78, top_p=0.95, repetition_penalty=1.18)
       - 0.78s-1.05s natural breathing pauses so the piano pad blooms between stanzas
-      - Duration-preserving pitch lift (VOICE_PITCH_FACTOR) + bass-cut EQ (95Hz HPF, -2.5dB @ 130Hz)
-        + parallel de-essed soft whisper-air layer (WHISPER_AMOUNT)
+      - Softened Warm Baritone EQ (60Hz HPF, 10.5kHz LPF, zero harsh 3.2kHz metallic boost, -14 LUFS)
       - Returns exact start timestamps for every individual visual stanza
     """
     ensure_assets()
@@ -389,7 +387,7 @@ def generate_chatterbox_voiceover(text):
         sf.write("voice_raw.wav", np.concatenate(segments), sr)
 
         if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
-            print("Generated clean soft-whispered Chatterbox Nano voiceover successfully!")
+            print("Generated clean deep-baritone Chatterbox Nano voiceover successfully!")
             raw_generated = True
     except Exception as e:
         print(f"Chatterbox Nano warning ({e}), falling back to Edge-TTS...")
@@ -414,38 +412,22 @@ def generate_chatterbox_voiceover(text):
         except Exception as e2:
             print(f"Fallback TTS failed: {e2}")
 
-    # 3. Lighter Bass-Cut EQ + Duration-Preserving Pitch Lift + Parallel Soft Whisper-Air Chain
+    # 3. Softened Warm Baritone Mastering Chain (removes robotic metallic treble buzz)
     if raw_generated:
         try:
-            pitch_chain = ""
-            if abs(VOICE_PITCH_FACTOR - 1.0) > 0.001:
-                shifted_sr = int(round(44100 * VOICE_PITCH_FACTOR))
-                tempo_comp = 1.0 / VOICE_PITCH_FACTOR
-                pitch_chain = f"asetrate={shifted_sr},aresample=44100,atempo={tempo_comp:.4f},"
-
-            whisper_graph = (
-                "[0:a]aformat=sample_rates=44100:channel_layouts=mono,"
-                f"{pitch_chain}"
-                "highpass=f=95,"
-                "asplit=2[body][air];"
-                "[body]equalizer=f=130:width_type=o:w=1.2:g=-2.5,"
-                "equalizer=f=260:width_type=o:w=1.1:g=-2.0,"
-                "equalizer=f=2400:width_type=o:w=1.3:g=1.5,"
-                "equalizer=f=6200:width_type=o:w=1.5:g=-3.0,"
-                "lowpass=f=10500,"
-                "acompressor=threshold=0.09:ratio=2.2:attack=15:release=200:makeup=1.2[b];"
-                "[air]highpass=f=2600,lowpass=f=8200,"
-                "equalizer=f=6400:width_type=o:w=1.2:g=-4.5,"
-                "acompressor=threshold=0.03:ratio=4.0:attack=8:release=140:makeup=1.6,"
-                f"volume={WHISPER_AMOUNT:.2f}[w];"
-                "[b][w]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
-                "loudnorm=I=-14:TP=-1.5:LRA=8,"
-                "pan=stereo|c0=c0|c1=c0[vo_out]"
-            )
             subprocess.run([
                 "ffmpeg", "-y", "-i", "voice_raw.wav",
-                "-filter_complex", whisper_graph,
-                "-map", "[vo_out]",
+                "-af", (
+                    "aformat=sample_rates=44100:channel_layouts=mono,"
+                    "highpass=f=60,"
+                    "equalizer=f=120:width_type=o:w=1.3:g=1.8,"
+                    "equalizer=f=290:width_type=o:w=1.1:g=-1.8,"
+                    "equalizer=f=6200:width_type=o:w=1.5:g=-3.2,"
+                    "lowpass=f=10500,"
+                    "acompressor=threshold=0.14:ratio=2.0:attack=20:release=220:makeup=1.15,"
+                    "loudnorm=I=-14:TP=-1.5:LRA=8,"
+                    "pan=stereo|c0=c0|c1=c0"
+                ),
                 "-ar", "44100", "-ac", "2",
                 "voice.mp3"
             ], check=True)
@@ -709,9 +691,10 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
     )
 
-    # Studio Sidechain Vocal-Pocket Mix:
-    # 1. Centered mono-mastered voice split into main path + sidechain detector
-    # 2. Felt-piano uses highpass=90Hz, a -4.5dB midrange vocal pocket (1200Hz), stereo width, and sidechain ducking
+    # Deep-Baritone Studio Sidechain Vocal-Pocket Mix:
+    # 1. Centered mono-mastered baritone voice split into main path + sidechain detector
+    # 2. Felt-piano uses highpass=90Hz (clears space for sub-120Hz baritone chest tone),
+    #    a -4.5dB midrange vocal pocket (1200Hz), stereo width, and automatic sidechain ducking
     # 3. ASMR rain layer sits at ASMR_VOLUME (0.05 default; set 0.00 at top for pure piano) with 0.08Hz 3D drift
     a_filter = (
         f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
@@ -791,7 +774,7 @@ def upload_video_with_fallback():
 def main():
     matched_key = detect_niche_keyword()
 
-    # Step 1: Generate Lighter Soft-Whispered Chatterbox Nano Voiceover FIRST & capture stanza timestamps
+    # Step 1: Generate Deep-Baritone Chatterbox Nano Voiceover FIRST & capture exact stanza timestamps
     sentence_start_times = generate_chatterbox_voiceover(overlay_text)
     vo_duration = get_duration("voice.mp3")
 
@@ -804,7 +787,7 @@ def main():
     fetch_asmr_audio(matched_key, total_duration)
     piano_file = fetch_relaxing_piano(total_duration)
 
-    # Step 4: Render final video with Voice-Synced Stanzas, 0.35s Loop Micro-Dissolve & Sidechain Mix
+    # Step 4: Render final video with Voice-Synced Stanzas, 0.35s Loop Micro-Dissolve & Baritone Mix
     render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
 
     video_url = upload_video_with_fallback()
