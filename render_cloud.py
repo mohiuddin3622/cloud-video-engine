@@ -257,9 +257,9 @@ def apply_edge_fade(samples, sr=24000, fade_ms=20):
 
 def prepare_reference_voice_clip():
     """
-    Detects your uploaded voice_ref.mp3 / voice_ref.wav in the repo root and prepares a clean
-    12-second 24kHz mono WAV with a 55Hz highpass so deep baritone chest resonance stays intact.
-    Falls back to a temporary Edge-TTS seed only if no custom reference clip is found.
+    Detects your uploaded voice_ref.mp3 / voice_ref.wav in the repo root and slices a clean
+    10-second 24kHz mono WAV (starting at 0:08 for clips >=20s to capture steady speech without
+    opening pauses or silenceremove clipping). Falls back to an Edge-TTS seed if none is uploaded.
     """
     candidates = [
         "voice_ref.wav", "voice_ref.mp3", "voice_ref.m4a",
@@ -269,10 +269,12 @@ def prepare_reference_voice_clip():
 
     if found:
         print(f"Cloning custom reference voice clip: {found}")
+        ref_dur = get_duration(found)
+        start_sec = "8" if ref_dur >= 20.0 else "0"
         subprocess.run([
-            "ffmpeg", "-y", "-i", found,
-            "-t", "12", "-ar", "24000", "-ac", "1",
-            "-af", "highpass=f=55,silenceremove=start_periods=1:start_threshold=-48dB",
+            "ffmpeg", "-y", "-ss", start_sec, "-i", found,
+            "-t", "10", "-ar", "24000", "-ac", "1",
+            "-af", "highpass=f=55",
             "voice_ref_24k.wav"
         ], check=True)
         return "voice_ref_24k.wav"
@@ -290,7 +292,7 @@ def prepare_reference_voice_clip():
         asyncio.run(communicate.save("seed_ref.mp3"))
         subprocess.run([
             "ffmpeg", "-y", "-i", "seed_ref.mp3",
-            "-t", "12", "-ar", "24000", "-ac", "1",
+            "-t", "10", "-ar", "24000", "-ac", "1",
             "voice_ref_24k.wav"
         ], check=True)
         if os.path.exists("voice_ref_24k.wav") and os.path.getsize("voice_ref_24k.wav") > 5000:
@@ -303,11 +305,11 @@ def prepare_reference_voice_clip():
 
 def generate_chatterbox_voiceover(text):
     """
-    Deep-Baritone Tuned Chatterbox Nano voiceover + exact stanza timestamps:
+    Natural Deep-Baritone Chatterbox Nano voiceover + exact stanza timestamps:
       - Synthesizes every stanza individually (no short-line merging)
-      - Tightened baritone sampling (temperature=0.60, top_p=0.88, repetition_penalty=1.15)
+      - Restored natural expressive sampling (temperature=0.78, top_p=0.95, repetition_penalty=1.18)
       - 0.78s-1.05s natural breathing pauses so the piano pad blooms between stanzas
-      - Deep Baritone Broadcast EQ (55Hz HPF, +2.2dB @ 115Hz, -2.0dB @ 280Hz, +1.2dB @ 3.2kHz, -14 LUFS)
+      - Softened Warm Baritone EQ (60Hz HPF, 10.5kHz LPF, zero harsh 3.2kHz metallic boost, -14 LUFS)
       - Returns exact start timestamps for every individual visual stanza
     """
     ensure_assets()
@@ -323,7 +325,7 @@ def generate_chatterbox_voiceover(text):
     sentence_start_times = []
     raw_generated = False
 
-    # 1. Primary: Chatterbox Nano (110M CPU, per-stanza baritone sampling without merging)
+    # 1. Primary: Chatterbox Nano (110M CPU, per-stanza expressive sampling without merging)
     try:
         from chatterbox.tts_turbo import ChatterboxTurboTTS
 
@@ -345,9 +347,9 @@ def generate_chatterbox_voiceover(text):
             print(f"Synthesizing stanza {i+1}/{total_phrases} (starts at {sent_start_sec:.2f}s): {phrase}")
 
             gen_kwargs = {
-                "temperature": 0.60,
-                "top_p": 0.88,
-                "repetition_penalty": 1.15,
+                "temperature": 0.78,
+                "top_p": 0.95,
+                "repetition_penalty": 1.18,
             }
             if ref_clip and os.path.exists(ref_clip):
                 gen_kwargs["audio_prompt_path"] = ref_clip
@@ -410,21 +412,20 @@ def generate_chatterbox_voiceover(text):
         except Exception as e2:
             print(f"Fallback TTS failed: {e2}")
 
-    # 3. Mono-Centered Deep Baritone Broadcast Mastering Chain (zero phase delay, zero metallic echo)
+    # 3. Softened Warm Baritone Mastering Chain (removes robotic metallic treble buzz)
     if raw_generated:
         try:
             subprocess.run([
                 "ffmpeg", "-y", "-i", "voice_raw.wav",
                 "-af", (
                     "aformat=sample_rates=44100:channel_layouts=mono,"
-                    "highpass=f=55,"
-                    "equalizer=f=115:width_type=o:w=1.2:g=2.2,"
-                    "equalizer=f=280:width_type=o:w=1.1:g=-2.0,"
-                    "equalizer=f=3200:width_type=o:w=1.4:g=1.2,"
-                    "equalizer=f=6500:width_type=o:w=1.4:g=-3.0,"
-                    "treble=g=1.5:f=10500,"
-                    "acompressor=threshold=0.125:ratio=2.4:attack=18:release=200:makeup=1.25,"
-                    "loudnorm=I=-14:TP=-1.5:LRA=7,"
+                    "highpass=f=60,"
+                    "equalizer=f=120:width_type=o:w=1.3:g=1.8,"
+                    "equalizer=f=290:width_type=o:w=1.1:g=-1.8,"
+                    "equalizer=f=6200:width_type=o:w=1.5:g=-3.2,"
+                    "lowpass=f=10500,"
+                    "acompressor=threshold=0.14:ratio=2.0:attack=20:release=220:makeup=1.15,"
+                    "loudnorm=I=-14:TP=-1.5:LRA=8,"
                     "pan=stereo|c0=c0|c1=c0"
                 ),
                 "-ar", "44100", "-ac", "2",
