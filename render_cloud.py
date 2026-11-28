@@ -56,8 +56,41 @@ FREESOUND_API_KEY = os.environ.get("FREESOUND_API_KEY", "").strip()
 MAKE_WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
 
 # Auto-reference voice gender used ONLY if no voice_ref.wav / voice_ref.mp3 is uploaded in repo root
-# Options: "male" (en-GB-RyanNeural seed) or "female" (en-US-AvaMultilingualNeural seed)
+# AND ALLOW_VOICE_FALLBACK=1 (see below). Options: "male" (en-GB-RyanNeural) or "female" (en-US-AvaMultilingualNeural)
 DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
+
+
+def _env_float(name, default):
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except Exception:
+        return default
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name, "").strip() or default)
+    except Exception:
+        return default
+
+
+# ---------------------------------------------------------------------------
+# Voice-match controls (all optional; set as GitHub Actions env vars)
+# ---------------------------------------------------------------------------
+# STRICT_VOICE_MATCH=1 (default): if the cloned voice can't be generated, the run FAILS instead of
+#   silently posting a video with a different (Edge-TTS) voice. Set ALLOW_VOICE_FALLBACK=1 to restore
+#   the old behaviour (Edge-TTS fallback).
+ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
+# How many takes to generate per stanza. The take whose speaker embedding is closest to voice_ref wins.
+VOICE_CANDIDATES = max(1, _env_int("VOICE_CANDIDATES", 3))
+# Lower = steadier timbre, higher = more expressive. 0.70 keeps the clone stable.
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70)
+VOICE_SEED = _env_int("VOICE_SEED", 1234)
+# Auto-EQ that nudges the generated voice's average spectrum toward voice_ref (0 = off, 1 = full).
+SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.8)
+SPECTRAL_MATCH_MAX_DB = 4.5
+# Print speaker-similarity / pitch report in the Actions log.
+VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Studio Timing & Balanced Mix Controls
 VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
@@ -89,6 +122,13 @@ PARALINGUISTIC_TAG_RE = re.compile(
     r'\[(?:sigh|gasp|chuckle|laugh|cough|clear throat|groan|sniff|shush)\]',
     flags=re.IGNORECASE
 )
+
+REFERENCE_CANDIDATES = [
+    "voice_ref.wav", "voice_ref.mp3",
+    "voice_ref_clean.wav", "voice_ref_clean.mp3",
+    "voice_ref.m4a", "ref.wav", "ref.mp3",
+    "audio/voice_ref.wav", "audio/voice_ref.mp3"
+]
 
 
 def ensure_assets():
@@ -255,46 +295,55 @@ def apply_edge_fade(samples, sr=24000, fade_ms=20):
     return audio
 
 
+# ---------------------------------------------------------------------------
+# VOICE MATCHING HELPERS
+# ---------------------------------------------------------------------------
+def find_reference_file():
+    return next((c for c in REFERENCE_CANDIDATES if os.path.exists(c) and os.path.getsize(c) > 5000), None)
+
+
 def prepare_reference_voice_clip():
     """
-    Detects your uploaded voice_ref.wav / voice_ref.mp3 / voice_ref_clean.mp3 in the repo root,
-    slices cleanly from 0:00, trims overly long dead pauses (>0.40s) so Chatterbox Nano gets a dense
-    10-second 24kHz mono speech sample, and applies gentle pre-de-essing.
-    Falls back to an Edge-TTS seed only if no custom reference clip is uploaded.
+    Builds the cloning prompt from your uploaded voice_ref file WITHOUT altering its tone:
+      - NO de-esser / EQ / highpass on the reference (the old version darkened it before cloning,
+        so the clone could never match the original).
+      - Long dead pauses are shortened (not deleted) so the model hears dense speech but keeps a natural rhythm.
+      - Up to 15 s of speech is kept: Chatterbox Turbo conditions on 15 s (speaker tokens) / 10 s (decoder).
+      - Turbo requires > 5 s of audio.
+    Falls back to an Edge-TTS seed ONLY when ALLOW_VOICE_FALLBACK=1 and no reference file exists.
     """
-    candidates = [
-        "voice_ref.wav", "voice_ref.mp3",
-        "voice_ref_clean.wav", "voice_ref_clean.mp3",
-        "voice_ref.m4a", "ref.wav", "ref.mp3",
-        "audio/voice_ref.wav", "audio/voice_ref.mp3"
-    ]
-    found = next((c for c in candidates if os.path.exists(c) and os.path.getsize(c) > 5000), None)
+    found = find_reference_file()
+    out = "voice_ref_24k.wav"
 
     if found:
         print(f"Cloning custom reference voice clip: {found}")
-        try:
-            subprocess.run([
-                "ffmpeg", "-y", "-ss", "0", "-i", found,
-                "-af", (
-                    "highpass=f=70,"
-                    "silenceremove=stop_periods=-1:stop_duration=0.40:stop_threshold=-48dB,"
-                    "deesser=i=0.35:m=0.45:f=0.5:s=o"
-                ),
-                "-t", "10", "-ar", "24000", "-ac", "1",
-                "voice_ref_24k.wav"
-            ], check=True)
-            if os.path.exists("voice_ref_24k.wav") and os.path.getsize("voice_ref_24k.wav") > 40_000:
-                return "voice_ref_24k.wav"
-        except Exception as e:
-            print(f"Reference trim with silenceremove fallback: {e}")
+        filter_attempts = [
+            "silenceremove=stop_periods=-1:stop_duration=0.40:stop_threshold=-50dB:stop_silence=0.20",
+            "silenceremove=stop_periods=-1:stop_duration=0.40:stop_threshold=-50dB",
+            "anull",
+        ]
+        for af in filter_attempts:
+            try:
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", found, "-af", af, "-t", "15", "-ar", "24000", "-ac", "1", out],
+                    check=True, capture_output=True
+                )
+                dur = get_duration(out)
+                if os.path.exists(out) and dur > 5.5:
+                    print(f"Reference prompt ready: {out} ({dur:.1f}s, filter='{af}')")
+                    return out
+                print(f"Reference prompt too short after filter '{af}' ({dur:.1f}s); trying next option...")
+            except Exception as e:
+                print(f"Reference prep attempt skipped ({af}): {e}")
+        raise RuntimeError(
+            f"{found} has less than ~5.5 s of usable speech. Chatterbox Turbo needs a longer clean reference (10-15 s ideal)."
+        )
 
-        subprocess.run([
-            "ffmpeg", "-y", "-ss", "0", "-i", found,
-            "-af", "highpass=f=70,deesser=i=0.35:m=0.45:f=0.5:s=o",
-            "-t", "10", "-ar", "24000", "-ac", "1",
-            "voice_ref_24k.wav"
-        ], check=True)
-        return "voice_ref_24k.wav"
+    if not ALLOW_VOICE_FALLBACK:
+        raise FileNotFoundError(
+            "No voice reference found. Commit voice_ref.mp3 (or voice_ref.wav) to the repo root, "
+            "or set ALLOW_VOICE_FALLBACK=1 to use a generic Edge-TTS seed voice."
+        )
 
     try:
         import edge_tts
@@ -309,24 +358,136 @@ def prepare_reference_voice_clip():
         asyncio.run(communicate.save("seed_ref.mp3"))
         subprocess.run([
             "ffmpeg", "-y", "-i", "seed_ref.mp3",
-            "-t", "10", "-ar", "24000", "-ac", "1",
-            "voice_ref_24k.wav"
+            "-t", "15", "-ar", "24000", "-ac", "1",
+            out
         ], check=True)
-        if os.path.exists("voice_ref_24k.wav") and os.path.getsize("voice_ref_24k.wav") > 5000:
-            return "voice_ref_24k.wav"
+        if os.path.exists(out) and os.path.getsize(out) > 5000:
+            return out
     except Exception as e:
         print(f"Auto-reference seed skipped: {e}")
 
     return None
 
 
+def _unit(v):
+    v = np.asarray(v, dtype=np.float32).reshape(-1)
+    n = float(np.linalg.norm(v))
+    return v / n if n > 0 else v
+
+
+def load_reference_embedding(tts_model, ref_clip):
+    """Speaker embedding of the reference, using Chatterbox's own voice encoder (same one used for cloning)."""
+    try:
+        import librosa
+        ref16, _ = librosa.load(ref_clip, sr=16000)
+        emb = tts_model.ve.embeds_from_wavs([ref16], sample_rate=16000, as_spk=True)
+        return _unit(emb)
+    except Exception as e:
+        print(f"Reference speaker-embedding skipped ({e}); best-of-N selection disabled.")
+        return None
+
+
+def voice_similarity(tts_model, ref_emb, wav_np, sr):
+    """Cosine similarity (1.0 = identical speaker embedding) between a generated take and the reference."""
+    if ref_emb is None:
+        return None
+    try:
+        import librosa
+        w16 = librosa.resample(wav_np.astype(np.float32), orig_sr=sr, target_sr=16000) if sr != 16000 else wav_np
+        emb = tts_model.ve.embeds_from_wavs([w16], sample_rate=16000, as_spk=True)
+        return float(np.dot(ref_emb, _unit(emb)))
+    except Exception as e:
+        print(f"Similarity check skipped: {e}")
+        return None
+
+
+MATCH_BAND_CENTERS = [100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 8000]
+
+
+def _speech_band_levels(path):
+    """Average speech spectrum (dB per octave-wide band) over the voiced frames of a file."""
+    y, sr = sf.read(path, dtype="float32")
+    if y.ndim > 1:
+        y = y.mean(axis=1)
+    n_fft, hop = 2048, 512
+    if len(y) < n_fft * 4:
+        return None
+    win = np.hanning(n_fft).astype(np.float32)
+    frames = np.lib.stride_tricks.sliding_window_view(y, n_fft)[::hop] * win
+    power = np.abs(np.fft.rfft(frames, axis=1)) ** 2
+    frame_energy = power.sum(axis=1)
+    peak = float(frame_energy.max())
+    if peak <= 0:
+        return None
+    keep = frame_energy > peak * 10 ** (-3.5)  # frames within 35 dB of the loudest = speech
+    if int(keep.sum()) < 10:
+        return None
+    ltas = power[keep].mean(axis=0)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    levels = {}
+    for fc in MATCH_BAND_CENTERS:
+        lo, hi = fc / (2 ** 0.5), fc * (2 ** 0.5)
+        if hi > (sr / 2) * 0.95:
+            continue
+        sel = (freqs >= lo) & (freqs < hi)
+        if sel.any():
+            levels[fc] = 10.0 * np.log10(float(ltas[sel].mean()) + 1e-12)
+    return levels
+
+
+def build_spectral_match_filter(ref_path, gen_path):
+    """
+    Compares the average tone of the generated voice with the reference and returns an ffmpeg EQ chain
+    that moves the clone toward the original (tilt/brightness/warmth only; loudness is ignored).
+    Gains are clamped to +/-SPECTRAL_MATCH_MAX_DB so it can never wreck the voice.
+    """
+    if SPECTRAL_MATCH_STRENGTH <= 0:
+        return ""
+    try:
+        ref = _speech_band_levels(ref_path)
+        gen = _speech_band_levels(gen_path)
+        if not ref or not gen:
+            return ""
+        common = [f for f in MATCH_BAND_CENTERS if f in ref and f in gen]
+        if len(common) < 5:
+            return ""
+        # Overall level offset = median across bands (robust: a few badly-off bands don't skew the rest)
+        raw_diffs = {f: ref[f] - gen[f] for f in common}
+        offset = float(np.median(list(raw_diffs.values())))
+        filters = []
+        for f in common:
+            diff = raw_diffs[f] - offset
+            gain = float(np.clip(diff * SPECTRAL_MATCH_STRENGTH, -SPECTRAL_MATCH_MAX_DB, SPECTRAL_MATCH_MAX_DB))
+            print(f"  tone match {f:>5} Hz: need {diff:+.1f} dB -> applying {gain:+.1f} dB")
+            if abs(gain) >= 0.4:
+                filters.append(f"equalizer=f={f}:width_type=o:w=0.8:g={gain:.2f}")
+        return ",".join(filters)
+    except Exception as e:
+        print(f"Spectral match skipped: {e}")
+        return ""
+
+
+def median_pitch_hz(path):
+    try:
+        import librosa
+        y, sr = librosa.load(path, sr=16000)
+        f0, _, _ = librosa.pyin(y, fmin=50, fmax=400, sr=sr)
+        f0 = f0[~np.isnan(f0)]
+        return float(np.median(f0)) if len(f0) else None
+    except Exception:
+        return None
+
+
 def generate_chatterbox_voiceover(text):
     """
-    Balanced Warm Chatterbox Nano voiceover + exact stanza timestamps:
-      - Synthesizes every stanza individually (no short-line merging)
-      - Natural expressive sampling (temperature=0.78, top_p=0.95, repetition_penalty=1.18)
-      - 0.78s-1.05s natural breathing pauses so the piano pad blooms between stanzas
-      - Balanced Warm EQ + Dual-Band Sibilance Cut + Dynamic De-Esser (-14 LUFS)
+    High-fidelity clone of voice_ref (Chatterbox Turbo, CPU):
+      - Reference is used UNPROCESSED (no de-esser/EQ), conditioned ONCE and reused for every stanza
+      - Every stanza gets VOICE_CANDIDATES takes with fixed seeds; the take closest to the reference
+        speaker embedding is kept (best-of-N)
+      - 0.78s-1.05s natural breathing pauses between stanzas (unchanged)
+      - Light master: highpass + auto tone-match EQ toward the reference + loudness normalisation.
+        The old coloring chain (5.6k/7.6k cuts, 9.2k lowpass, compressor, de-esser) is gone because it
+        pushed the voice away from the reference.
       - Returns exact start timestamps for every individual visual stanza
     """
     ensure_assets()
@@ -342,54 +503,68 @@ def generate_chatterbox_voiceover(text):
     sentence_start_times = []
     raw_generated = False
 
-    # 1. Primary: Chatterbox Nano (110M CPU, per-stanza expressive sampling without merging)
+    # 1. Primary: Chatterbox Turbo voice cloning
     try:
         from chatterbox.tts_turbo import ChatterboxTurboTTS
 
-        print("Loading ResembleAI Chatterbox Nano on CPU...")
-        try:
-            tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu", nano=True)
-        except TypeError:
-            print("nano=True not found in installed version; falling back to ChatterboxTurboTTS(device='cpu')...")
-            tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
-
+        print("Loading ResembleAI Chatterbox Turbo on CPU...")
+        tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
         sr = int(getattr(tts_model, "sr", 24000))
+
+        ref_emb = None
+        if ref_clip and os.path.exists(ref_clip):
+            # Condition ONCE: every stanza now uses the identical voice prompt.
+            tts_model.prepare_conditionals(ref_clip, norm_loudness=True)
+            ref_emb = load_reference_embedding(tts_model, ref_clip)
+        else:
+            print("WARNING: no reference clip; Chatterbox will use its built-in default voice.")
+
         segments = []
         cumulative_samples = 0
         total_phrases = len(phrases)
+        similarities = []
+
+        try:
+            import torch
+        except Exception:
+            torch = None
 
         for i, phrase in enumerate(phrases):
             sent_start_sec = round(VO_START_DELAY + (cumulative_samples / float(sr)), 2)
             sentence_start_times.append(sent_start_sec)
             print(f"Synthesizing stanza {i+1}/{total_phrases} (starts at {sent_start_sec:.2f}s): {phrase}")
 
-            gen_kwargs = {
-                "temperature": 0.78,
-                "top_p": 0.95,
-                "repetition_penalty": 1.18,
-            }
-            if ref_clip and os.path.exists(ref_clip):
-                gen_kwargs["audio_prompt_path"] = ref_clip
+            n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
+            best_wav, best_score = None, None
 
-            try:
-                wav_tensor = tts_model.generate(phrase, **gen_kwargs)
-            except TypeError:
-                if ref_clip and os.path.exists(ref_clip):
-                    wav_tensor = tts_model.generate(phrase, audio_prompt_path=ref_clip)
-                else:
-                    wav_tensor = tts_model.generate(phrase)
+            for c in range(n_takes):
+                if torch is not None:
+                    torch.manual_seed(VOICE_SEED + i * 101 + c)
+                wav_tensor = tts_model.generate(
+                    phrase,
+                    temperature=VOICE_TEMPERATURE,
+                    top_p=0.95,
+                    repetition_penalty=1.18,
+                )
+                wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
 
-            wav_np = wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
+                # Trim excess leading/trailing silence per take
+                non_silent = np.where(np.abs(wav_np) > 0.008)[0]
+                if len(non_silent) > 0:
+                    pad = int(sr * 0.06)
+                    s0 = max(0, non_silent[0] - pad)
+                    s1 = min(len(wav_np), non_silent[-1] + pad)
+                    wav_np = wav_np[s0:s1]
 
-            # Trim excess leading/trailing silence per chunk, then apply 20ms anti-click fade
-            non_silent = np.where(np.abs(wav_np) > 0.008)[0]
-            if len(non_silent) > 0:
-                pad = int(sr * 0.06)
-                s0 = max(0, non_silent[0] - pad)
-                s1 = min(len(wav_np), non_silent[-1] + pad)
-                wav_np = wav_np[s0:s1]
+                score = voice_similarity(tts_model, ref_emb, wav_np, sr)
+                print(f"   take {c+1}/{n_takes}: speaker similarity = {score if score is None else round(score, 4)}")
+                if best_wav is None or (score is not None and (best_score is None or score > best_score)):
+                    best_wav, best_score = wav_np, score
 
-            faded = apply_edge_fade(wav_np, sr=sr, fade_ms=20)
+            if best_score is not None:
+                similarities.append(best_score)
+
+            faded = apply_edge_fade(best_wav, sr=sr, fade_ms=20)
             segments.append(faded)
             cumulative_samples += len(faded)
 
@@ -404,13 +579,21 @@ def generate_chatterbox_voiceover(text):
         sf.write("voice_raw.wav", np.concatenate(segments), sr)
 
         if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
-            print("Generated clean Chatterbox Nano voiceover successfully!")
+            print("Generated cloned Chatterbox voiceover successfully!")
             raw_generated = True
+            if VOICE_REPORT and similarities:
+                print(f"VOICE MATCH REPORT: mean speaker similarity = {np.mean(similarities):.4f} "
+                      f"(min {np.min(similarities):.4f}) over {len(similarities)} stanza(s)")
     except Exception as e:
-        print(f"Chatterbox Nano warning ({e}), falling back to Edge-TTS...")
+        if not ALLOW_VOICE_FALLBACK:
+            raise RuntimeError(
+                f"Chatterbox voice cloning failed ({e}). Refusing to fall back to a different voice. "
+                f"Set ALLOW_VOICE_FALLBACK=1 to allow the Edge-TTS fallback."
+            ) from e
+        print(f"Chatterbox warning ({e}), falling back to Edge-TTS...")
 
-    # 2. Fallback: Edge-TTS Neural
-    if not raw_generated:
+    # 2. Fallback: Edge-TTS Neural (ONLY when ALLOW_VOICE_FALLBACK=1)
+    if not raw_generated and ALLOW_VOICE_FALLBACK:
         sentence_start_times = []
         try:
             import edge_tts
@@ -429,24 +612,25 @@ def generate_chatterbox_voiceover(text):
         except Exception as e2:
             print(f"Fallback TTS failed: {e2}")
 
-    # 3. Balanced Warm Broadcast Mastering Chain + Dynamic De-Esser (smooths sharp S sounds)
+    # 3. Light, reference-matched mastering (no heavy coloration)
     if raw_generated:
+        match_eq = ""
+        if ref_clip and os.path.exists(ref_clip):
+            print("Comparing generated voice tone with reference...")
+            match_eq = build_spectral_match_filter(ref_clip, "voice_raw.wav")
+            if VOICE_REPORT:
+                f_ref, f_gen = median_pitch_hz(ref_clip), median_pitch_hz("voice_raw.wav")
+                if f_ref and f_gen:
+                    print(f"VOICE MATCH REPORT: median pitch reference={f_ref:.0f} Hz, generated={f_gen:.0f} Hz")
+
+        chain = ["aformat=sample_rates=44100:channel_layouts=mono", "highpass=f=65"]
+        if match_eq:
+            chain.append(match_eq)
+        chain += ["loudnorm=I=-14:TP=-1.5:LRA=11", "pan=stereo|c0=c0|c1=c0"]
         try:
             subprocess.run([
                 "ffmpeg", "-y", "-i", "voice_raw.wav",
-                "-af", (
-                    "aformat=sample_rates=44100:channel_layouts=mono,"
-                    "highpass=f=75,"
-                    "equalizer=f=160:width_type=o:w=1.2:g=1.2,"
-                    "equalizer=f=300:width_type=o:w=1.1:g=-1.5,"
-                    "equalizer=f=5600:width_type=o:w=1.2:g=-2.8,"
-                    "equalizer=f=7600:width_type=o:w=1.2:g=-3.2,"
-                    "lowpass=f=9200,"
-                    "acompressor=threshold=0.14:ratio=2.0:attack=20:release=220:makeup=1.15,"
-                    "deesser=i=0.42:m=0.50:f=0.45:s=o,"
-                    "loudnorm=I=-14:TP=-1.5:LRA=8,"
-                    "pan=stereo|c0=c0|c1=c0"
-                ),
+                "-af", ",".join(chain),
                 "-ar", "44100", "-ac", "2",
                 "voice.mp3"
             ], check=True)
@@ -792,7 +976,7 @@ def upload_video_with_fallback():
 def main():
     matched_key = detect_niche_keyword()
 
-    # Step 1: Generate Balanced Warm Chatterbox Nano Voiceover FIRST & capture exact stanza timestamps
+    # Step 1: Generate cloned voiceover FIRST & capture exact stanza timestamps
     sentence_start_times = generate_chatterbox_voiceover(overlay_text)
     vo_duration = get_duration("voice.mp3")
 
