@@ -192,9 +192,9 @@ jobs:
 
           # CHATTERBOX STANDARD
           VOICE_MODEL: "standard"
-          VOICE_TEMPERATURE: "0.60"
+          VOICE_TEMPERATURE: "0.72"
           VOICE_EXAGGERATION: "0.36"
-          VOICE_CFG_WEIGHT: "0.60"
+          VOICE_CFG_WEIGHT: "0.45"
 
           # VOICE MATCHING
           VOICE_CANDIDATES: "2"
