@@ -1,15 +1,12 @@
-
 name: Cloud Video Renderer
 
 on:
   repository_dispatch:
     types: [render_video]
-
-  # Optional: allows manual testing from GitHub Actions
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build_video:
@@ -17,40 +14,27 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      # -------------------------------------------------------
-      # 1. CHECKOUT
-      # -------------------------------------------------------
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # -------------------------------------------------------
-      # 2. PYTHON
-      # -------------------------------------------------------
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      # -------------------------------------------------------
-      # 3. CACHE MODEL AND PIP DOWNLOADS
-      # -------------------------------------------------------
       - name: Cache Hugging Face and Pip Downloads
         uses: actions/cache@v4
         with:
           path: |
             ~/.cache/huggingface
             ~/.cache/pip
-          key: chatterbox-standard-ubuntu24-py311-${{ hashFiles('.github/workflows/render.yml') }}
+          key: chatterbox-standard-calm-ubuntu24-py311-${{ hashFiles('.github/workflows/render.yml') }}
           restore-keys: |
-            chatterbox-standard-ubuntu24-py311-
+            chatterbox-standard-calm-ubuntu24-py311-
 
-      # -------------------------------------------------------
-      # 4. INSTALL SYSTEM DEPENDENCIES
-      # -------------------------------------------------------
       - name: Install FFmpeg and System Libraries
         run: |
           sudo apt-get update
-
           sudo apt-get install -y --no-install-recommends \
             ffmpeg \
             fonts-dejavu-core \
@@ -61,19 +45,12 @@ jobs:
             curl \
             wget \
             ca-certificates
-
           ffmpeg -version
 
-      # -------------------------------------------------------
-      # 5. INSTALL PYTHON BUILD TOOLS
-      # -------------------------------------------------------
       - name: Upgrade Python Build Tools
         run: |
           python -m pip install --upgrade pip setuptools wheel
 
-      # -------------------------------------------------------
-      # 6. INSTALL CPU PYTORCH
-      # -------------------------------------------------------
       - name: Install CPU PyTorch 2.6.0
         run: |
           python -m pip install \
@@ -81,13 +58,9 @@ jobs:
             torchaudio==2.6.0 \
             --index-url https://download.pytorch.org/whl/cpu
 
-      # -------------------------------------------------------
-      # 7. INSTALL CHATTERBOX STANDARD
-      # -------------------------------------------------------
       - name: Install Chatterbox TTS Standard
         run: |
           python -m pip install --no-deps chatterbox-tts==0.1.7
-
           python -m pip install \
             "numpy==1.26.4" \
             "librosa==0.11.0" \
@@ -103,113 +76,71 @@ jobs:
             omegaconf \
             "resemble-perth @ git+https://github.com/resemble-ai/Perth.git@master"
 
-      # -------------------------------------------------------
-      # 8. INSTALL VIDEO AUTOMATION DEPENDENCIES
-      # -------------------------------------------------------
       - name: Install Video and Upload Dependencies
         run: |
-          python -m pip install \
-            requests \
-            cloudinary \
-            edge-tts
+          python -m pip install requests cloudinary edge-tts
 
-      # -------------------------------------------------------
-      # 9. INSTALL FONT
-      # -------------------------------------------------------
-      - name: Download Poetry Font
+      - name: Download Poetry Serif Fonts
         run: |
+          curl -fL \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Regular.ttf" \
+            -o PoetrySerif.ttf
           curl -fL \
             "https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/CormorantGaramond%5Bwght%5D.ttf" \
             -o CormorantGaramond.ttf
 
-      # -------------------------------------------------------
-      # 10. VERIFY CHATTERBOX INSTALLATION
-      # -------------------------------------------------------
-      - name: Verify Chatterbox and Audio Dependencies
+      - name: Verify Chatterbox Installation
         run: |
           python - <<'PY'
-          import torch
-          import torchaudio
-          import numpy
-          import librosa
-          import soundfile
-          import cloudinary
-          import requests
-
+          import torch, torchaudio, numpy, librosa, soundfile, cloudinary, requests
           from chatterbox.tts import ChatterboxTTS
-
-          print("====================================")
-          print("CHATTERBOX INSTALLATION VERIFIED")
-          print("====================================")
-          print("PyTorch:", torch.__version__)
-          print("TorchAudio:", torchaudio.__version__)
-          print("NumPy:", numpy.__version__)
-          print("Librosa:", librosa.__version__)
-          print("Chatterbox Standard:", ChatterboxTTS.__name__)
-          print("CUDA available:", torch.cuda.is_available())
-          print("====================================")
-
-          assert not torch.cuda.is_available() or True
+          print("CHATTERBOX STANDARD VERIFIED | PyTorch:", torch.__version__, "| NumPy:", numpy.__version__)
           PY
 
-      # -------------------------------------------------------
-      # 11. VERIFY VOICE REFERENCE
-      # -------------------------------------------------------
       - name: Verify Uploaded Voice Reference
         run: |
-          if [ ! -s "voice_ref - Copy (3).mp3" ]; then
-            echo "ERROR: Voice reference file is missing!"
-            echo "Please upload voice_ref - Copy (3).mp3 to the repository root."
+          if [ ! -s "voice_ref.wav" ] && [ ! -s "voice_ref.mp3" ] && [ ! -s "Consider_this_profound_idea_We_Marcus｜Classic_Reader.mp3" ]; then
+            echo "ERROR: Voice reference file is missing in the repository root!"
+            echo "Upload voice_ref.wav (recommended) or voice_ref.mp3 to the repo root."
             exit 1
           fi
-
           echo "Voice reference found successfully."
 
-      # -------------------------------------------------------
-      # 12. GENERATE VIDEO AND UPLOAD
-      # -------------------------------------------------------
       - name: Run Video Render and Upload
         env:
-          # API KEYS
+          # UPLOAD & API KEYS
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          UPLOAD_PROVIDER: "auto"
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
-
-          # CLOUDINARY
           CLOUDINARY_URL: ${{ secrets.CLOUDINARY_URL }}
-
-          # MAKE.COM
           MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
-
-          # GOOGLE SHEETS PAYLOAD
           PAYLOAD_JSON: ${{ toJson(github.event.client_payload) }}
 
-          # HUGGING FACE
+          # HUGGING FACE CACHE
           HF_HOME: ~/.cache/huggingface
           HF_HUB_DISABLE_TELEMETRY: "1"
 
-          # VOICE REFERENCE
-          VOICE_REFERENCE_FILE: "voice_ref - Copy (3).mp3"
+          # VOICE REFERENCE (leave empty to auto-detect voice_ref.wav first)
+          VOICE_REFERENCE_FILE: ""
 
-          # CHATTERBOX STANDARD
+          # CHATTERBOX STANDARD (tuned for Marcus / Classic Reader clone)
           VOICE_MODEL: "standard"
-          VOICE_TEMPERATURE: "0.72"
-          VOICE_EXAGGERATION: "0.36"
-          VOICE_CFG_WEIGHT: "0.45"
-
-          # VOICE MATCHING
-          VOICE_CANDIDATES: "2"
+          VOICE_TEMPERATURE: "0.70"
+          VOICE_EXAGGERATION: "0.42"
+          VOICE_CFG_WEIGHT: "0.50"
+          VOICE_CANDIDATES: "3"
           VOICE_SEED: "1234"
           VOICE_REPORT: "1"
           ALLOW_VOICE_FALLBACK: "0"
 
-          # NATURAL DELIVERY
+          # NATURAL PACING & MASTERING
           VOICE_SPEED: "1.00"
-          STANZA_PAUSE_SEC: "1.05"
-          FINAL_PAUSE_SEC: "1.45"
-
-          # AUDIO MASTERING
+          STANZA_PAUSE_SEC: "0.95"
+          FINAL_PAUSE_SEC: "1.30"
           VOICE_ROOM: "0.0"
-          SPECTRAL_MATCH_STRENGTH: "0.35"
+          SPECTRAL_MATCH_STRENGTH: "0.45"
 
           # CPU PERFORMANCE
           OMP_NUM_THREADS: "2"
