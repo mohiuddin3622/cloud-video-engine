@@ -4,6 +4,14 @@ on:
   repository_dispatch:
     types: [render_video]
   workflow_dispatch:
+    inputs:
+      use_default_voice:
+        description: "Use Chatterbox Standard built-in voice (1 = built-in, 0 = clone voice_ref)"
+        type: choice
+        options:
+          - "1"
+          - "0"
+        default: "1"
 
 permissions:
   contents: write
@@ -12,6 +20,11 @@ jobs:
   build_video:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+
+    # Job-level toggle shared by Step 11 (reference check) and Step 12 (render).
+    # Automated Google Sheets runs use the fallback ('0' = cloned voice; change to '1' for built-in voice).
+    env:
+      USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
 
     steps:
       - name: Checkout repository
@@ -99,9 +112,14 @@ jobs:
 
       - name: Verify Uploaded Voice Reference
         run: |
+          if [ "$USE_DEFAULT_VOICE" = "1" ]; then
+            echo "USE_DEFAULT_VOICE=1 enabled: skipping voice reference file check."
+            exit 0
+          fi
+
           if [ ! -s "voice_ref.wav" ] && [ ! -s "voice_ref.mp3" ] && [ ! -s "Consider_this_profound_idea_We_Marcus｜Classic_Reader.mp3" ]; then
             echo "ERROR: Voice reference file is missing in the repository root!"
-            echo "Upload voice_ref.wav (recommended) or voice_ref.mp3 to the repo root."
+            echo "Upload voice_ref.wav (recommended) or voice_ref.mp3, or set USE_DEFAULT_VOICE=1."
             exit 1
           fi
           echo "Voice reference found successfully."
@@ -122,23 +140,26 @@ jobs:
           HF_HOME: ~/.cache/huggingface
           HF_HUB_DISABLE_TELEMETRY: "1"
 
-          # VOICE REFERENCE (leave empty to auto-detect voice_ref.wav first)
+          # VOICE REFERENCE (ignored automatically when USE_DEFAULT_VOICE=1)
           VOICE_REFERENCE_FILE: ""
 
-          # CHATTERBOX STANDARD (tuned for Marcus / Classic Reader clone)
+          # CHATTERBOX STANDARD
+          # Leave VOICE_EXAGGERATION / VOICE_CFG_WEIGHT / VOICE_SPEED blank to use the
+          # script's auto-tuned defaults (calm 0.32 / 0.38 / 0.94 for built-in voice,
+          # or 0.42 / 0.50 / 1.00 when cloning a reference file).
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: "0.70"
-          VOICE_EXAGGERATION: "0.42"
-          VOICE_CFG_WEIGHT: "0.50"
+          VOICE_EXAGGERATION: ""
+          VOICE_CFG_WEIGHT: ""
           VOICE_CANDIDATES: "3"
           VOICE_SEED: "1234"
           VOICE_REPORT: "1"
           ALLOW_VOICE_FALLBACK: "0"
 
-          # NATURAL PACING & MASTERING
-          VOICE_SPEED: "0.96"
-          STANZA_PAUSE_SEC: "0.50"
-          FINAL_PAUSE_SEC: ".70"
+          # PACING & MASTERING
+          VOICE_SPEED: ""
+          STANZA_PAUSE_SEC: "1.05"
+          FINAL_PAUSE_SEC: "1.40"
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.45"
 
