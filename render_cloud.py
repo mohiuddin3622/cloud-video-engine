@@ -3,14 +3,13 @@ import re
 import sys
 import glob
 import json
+import time
 import asyncio
 import random
 import urllib.parse
 import textwrap
 import requests
 import subprocess
-
-from pathlib import Path
 
 import soundfile as sf
 import numpy as np
@@ -73,7 +72,7 @@ niche = str(payload.get("niche", "rain")).lower().strip()
 overlay_text = str(
     payload.get(
         "overlay_text",
-        "Peace comes from within.\nDo not seek it without."
+        "Peace comes from within.\n\nDo not seek it without."
     )
 ).strip()
 
@@ -87,13 +86,16 @@ search_keyword = str(
 caption = str(
     payload.get(
         "caption",
-        "Take a deep breath and relax. #relaxing #asmr"
+        "Take a deep breath and relax. #relaxing #asmr #dailycalm #reels"
     )
 ).strip()
 
 PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 FREESOUND_API_KEY = os.environ.get("FREESOUND_API_KEY", "").strip()
 MAKE_WEBHOOK_URL = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
+GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
+GITHUB_REPOSITORY = os.environ.get("GITHUB_REPOSITORY", "").strip()
+UPLOAD_PROVIDER = os.environ.get("UPLOAD_PROVIDER", "auto").strip().lower()
 
 
 # ============================================================================
@@ -117,21 +119,21 @@ def _env_int(name, default):
 
 
 # ============================================================================
-# 4. VOICE GENERATION SETTINGS
+# 4. VOICE GENERATION SETTINGS (TUNED FOR MARCUS / CLASSIC READER VOICE)
 # ============================================================================
 
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 
-# Chatterbox Standard controls
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.72)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.36)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.45)
+# Chatterbox Standard controls tuned for steady, articulate clone fidelity
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.42)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.50)
 
-# Number of generated takes per stanza
-VOICE_CANDIDATES = max(1, _env_int("VOICE_CANDIDATES", 2))
+# Best-of-N candidate takes per stanza (closest speaker embedding wins)
+VOICE_CANDIDATES = max(1, _env_int("VOICE_CANDIDATES", 3))
 VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
-# Strict voice matching: 0 = fail fast instead of switching to Edge-TTS
+# Fail-fast by default: 0 = never silently post Edge-TTS if cloning fails
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
 DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
@@ -144,55 +146,45 @@ VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 VOICE_REFERENCE_FILE = os.environ.get("VOICE_REFERENCE_FILE", "").strip()
 
 REFERENCE_CANDIDATES = [
-    "voice_ref - Copy (3).mp3",
-    "voice_ref.mp3",
     "voice_ref.wav",
+    "Consider_this_profound_idea_We_Marcus｜Classic_Reader.mp3",
+    "Consider_this_profound_idea_We_Marcus|Classic_Reader.mp3",
+    "voice_ref.mp3",
     "voice_ref_clean.wav",
     "voice_ref_clean.mp3",
+    "voice_ref - Copy (3).mp3",
     "voice_ref.m4a",
     "ref.wav",
     "ref.mp3",
-    "audio/voice_ref - Copy (3).mp3",
     "audio/voice_ref.wav",
     "audio/voice_ref.mp3",
 ]
 
 
 # ============================================================================
-# 6. PACING AND NATURAL DELIVERY
+# 6. PACING, MASTERING & STUDIO TIMING
 # ============================================================================
 
-# 1.00 = original generated speed | 0.94 = 6% slower without changing pitch
-VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.94)))
+# 1.00 = natural reference speed (lower to 0.96 if you want slightly slower delivery)
+VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 1.00)))
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.95)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.30)
 
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.05)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.45)
-
-
-# ============================================================================
-# 7. VOICE MASTERING
-# ============================================================================
-
-SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.35)
+# Gentle 1-octave spectral match toward the reference clip
+SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.45)
 SPECTRAL_MATCH_MAX_DB = 2.5
-
-# No artificial room echo by default
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
-
-# ============================================================================
-# 8. STUDIO VIDEO AND AUDIO SETTINGS
-# ============================================================================
-
-VO_START_DELAY = 0.30
-EXTRA_TAIL_SECONDS = 2.8
-AUDIO_FADE_DURATION = 1.50
-VIDEO_FADE_DURATION = 0.35
-ASMR_VOLUME = 0.05
+# Studio Video & Audio Mix Timing
+VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
+EXTRA_TAIL_SECONDS = 2.8      # Ambient chord tail after voiceover ends
+AUDIO_FADE_DURATION = 1.50    # Smooth 1.50s audio fade-out
+VIDEO_FADE_DURATION = 0.35    # 0.35s visual micro-dissolve for seamless Reels loop
+ASMR_VOLUME = 0.05            # Subtle ASMR bed (set to 0.00 for pure piano)
 
 
 # ============================================================================
-# 9. VISUAL FILTERING
+# 7. VISUAL FILTERING & ASMR QUERIES
 # ============================================================================
 
 BANNED_VISUAL_TAGS = {
@@ -224,13 +216,13 @@ PARALINGUISTIC_TAG_RE = re.compile(
 
 
 # ============================================================================
-# 10. FONT DOWNLOAD
+# 8. FONT DOWNLOAD & SELECTION
 # ============================================================================
 
 def ensure_assets():
-    """Downloads a poetic serif font for video text."""
+    """Downloads a classic poetic book serif font for video text."""
     font_path = "PoetrySerif.ttf"
-    if not os.path.exists(font_path) or os.path.getsize(font_path) < 40000:
+    if not os.path.exists(font_path) or os.path.getsize(font_path) < 40_000:
         font_urls = [
             "https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Regular.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/lora/Lora%5Bwght%5D.ttf",
@@ -239,16 +231,17 @@ def ensure_assets():
         for f_url in font_urls:
             try:
                 r = requests.get(f_url, timeout=25)
-                if r.status_code == 200 and len(r.content) > 40000:
+                if r.status_code == 200 and len(r.content) > 40_000:
                     with open(font_path, "wb") as f:
                         f.write(r.content)
-                    print("Downloaded poetic serif font.")
+                    print(f"Downloaded poetic serif font from {f_url}")
                     break
             except Exception as e:
                 print(f"Font download skipped: {e}")
 
 
 def get_font_for_text(line_text):
+    """Selects native serif fonts per line (supports Latin, CJK, and Devanagari cleanly)."""
     if re.search(r'[\u3040-\u30ff\u4e00-\u9fff]', line_text):
         for p in [
             "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
@@ -275,14 +268,14 @@ def get_font_for_text(line_text):
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
     ]
     for path in candidates:
-        if os.path.exists(path) and os.path.getsize(path) > 20000:
+        if os.path.exists(path) and os.path.getsize(path) > 20_000:
             return path
 
     return "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
 
 
 # ============================================================================
-# 11. TEXT FORMATTING
+# 9. TEXT FORMATTING & STANZA SYNC
 # ============================================================================
 
 def wrap_stanza_lines(raw_line, width=28):
@@ -328,7 +321,6 @@ def split_stanzas(body_text):
         ]
 
     raw_lines = [line.strip() for line in cleaned.split("\n") if line.strip()]
-
     if len(raw_lines) == 1 and ". " in cleaned:
         return [
             s.strip()
@@ -344,6 +336,11 @@ def split_stanzas(body_text):
 
 
 def prepare_poetic_lines(text, sentence_start_times=None):
+    """
+    Left-aligned poetic lines synced 1-to-1 with each spoken stanza.
+    Stanza 0 locks in at Frame 0 (t=0.00s) for a clean IG/FB Reels cover;
+    subsequent stanzas fade in smoothly right as the narrator speaks them.
+    """
     stanzas = [strip_audio_tags(s) for s in split_stanzas(text)]
     line_height = 60
     stanza_gap = 40
@@ -398,7 +395,7 @@ def prepare_poetic_lines(text, sentence_start_times=None):
 
 
 # ============================================================================
-# 12. AUDIO UTILITIES
+# 10. AUDIO UTILITIES
 # ============================================================================
 
 def get_duration(filename):
@@ -422,7 +419,7 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
 
 
 # ============================================================================
-# 13. VOICE REFERENCE DETECTION
+# 11. REFERENCE VOICE DETECTION & UNPROCESSED PREPARATION
 # ============================================================================
 
 def find_reference_file():
@@ -431,20 +428,28 @@ def find_reference_file():
         candidates.append(VOICE_REFERENCE_FILE)
     candidates.extend(REFERENCE_CANDIDATES)
 
+    seen = set()
+    matches = []
     for candidate in candidates:
+        if candidate in seen:
+            continue
+        seen.add(candidate)
         if os.path.isfile(candidate) and os.path.getsize(candidate) > 5000:
-            return candidate
-    return None
+            matches.append(candidate)
 
+    if len(matches) > 1:
+        print(
+            f"NOTE: Multiple voice reference files found ({matches}). "
+            f"Using '{matches[0]}'."
+        )
+    return matches[0] if matches else None
 
-# ============================================================================
-# 14. REFERENCE AUDIO PREPARATION
-# ============================================================================
 
 def prepare_reference_voice_clip():
     """
-    Prepares the uploaded reference recording completely unprocessed
-    (no silence removal, EQ, compression, or de-essing) as 24 kHz mono WAV.
+    Prepares up to 15 seconds of the uploaded reference completely unprocessed
+    (no silence removal, EQ, compression, or de-essing) as a 24 kHz mono PCM WAV
+    so Chatterbox Standard clones the exact vocal colour and cadence.
     """
     found = find_reference_file()
     out = "voice_ref_24k.wav"
@@ -455,7 +460,7 @@ def prepare_reference_voice_clip():
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", found,
-                    "-vn", "-t", "20", "-af", "anull",
+                    "-vn", "-ss", "0", "-t", "15", "-af", "anull",
                     "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
                     out
                 ],
@@ -470,14 +475,14 @@ def prepare_reference_voice_clip():
             print(f"Reference preparation failed: {e}")
 
         raise RuntimeError(
-            "Voice reference could not be prepared or is too short. "
-            "Please check the reference MP3 file."
+            "Voice reference could not be prepared or is shorter than 5.5s. "
+            "Please check your uploaded voice_ref.wav / MP3 file."
         )
 
     if not ALLOW_VOICE_FALLBACK:
         raise FileNotFoundError(
-            "No voice reference found. Upload 'voice_ref - Copy (3).mp3' "
-            "or rename it to 'voice_ref.mp3' in the repository root."
+            "No voice reference found. Upload 'voice_ref.wav' (or MP3) to the repository root, "
+            "or set ALLOW_VOICE_FALLBACK=1 to allow an Edge-TTS seed."
         )
 
     try:
@@ -501,7 +506,7 @@ def prepare_reference_voice_clip():
         subprocess.run(
             [
                 "ffmpeg", "-y", "-i", "seed_ref.mp3",
-                "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", out
+                "-t", "15", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", out
             ],
             check=True
         )
@@ -514,7 +519,7 @@ def prepare_reference_voice_clip():
 
 
 # ============================================================================
-# 15. SPEAKER EMBEDDING AND SIMILARITY
+# 12. SPEAKER EMBEDDING, 1-OCTAVE SPECTRAL MATCH, PITCH & CRISP SPEED
 # ============================================================================
 
 def _unit(v):
@@ -557,13 +562,8 @@ def voice_similarity(tts_model, ref_emb, wav_np, sr):
         return None
 
 
-# ============================================================================
-# 16. SPEECH SPECTRAL ANALYSIS
-# ============================================================================
-
-MATCH_BAND_CENTERS = [
-    100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 8000
-]
+# Non-overlapping 1-octave spacing prevents bell-filter stacking around 6-7 kHz
+MATCH_BAND_CENTERS = [125, 250, 500, 1000, 2000, 4000, 8000]
 
 
 def _speech_band_levels(path):
@@ -609,7 +609,7 @@ def build_spectral_match_filter(ref_path, gen_path):
         if not ref or not gen:
             return ""
         common = [f for f in MATCH_BAND_CENTERS if f in ref and f in gen]
-        if len(common) < 5:
+        if len(common) < 4:
             return ""
         raw_diffs = {f: ref[f] - gen[f] for f in common}
         offset = float(np.median(list(raw_diffs.values())))
@@ -623,18 +623,14 @@ def build_spectral_match_filter(ref_path, gen_path):
                     SPECTRAL_MATCH_MAX_DB
                 )
             )
-            print(f"Tone match {f} Hz: {gain:+.2f} dB")
+            print(f"Tone match {f:>4} Hz: {gain:+.2f} dB")
             if abs(gain) >= 0.4:
-                filters.append(f"equalizer=f={f}:width_type=o:w=0.8:g={gain:.2f}")
+                filters.append(f"equalizer=f={f}:width_type=o:w=0.7:g={gain:.2f}")
         return ",".join(filters)
     except Exception as e:
         print(f"Spectral matching skipped: {e}")
         return ""
 
-
-# ============================================================================
-# 17. PITCH ANALYSIS
-# ============================================================================
 
 def median_pitch_hz(path):
     try:
@@ -648,7 +644,7 @@ def median_pitch_hz(path):
 
 
 def pitch_variation(wav, sr):
-    """Secondary selection metric after speaker similarity."""
+    """Secondary tie-breaker after speaker similarity."""
     try:
         import librosa
         w = (
@@ -673,15 +669,10 @@ def pitch_variation(wav, sr):
         return 0.0
 
 
-# ============================================================================
-# 18. NATURAL SPEED ADJUSTMENT (CRISP CONSONANT TRANSIENTS)
-# ============================================================================
-
 def slow_down(samples, sr, speed):
     """
-    Slows down audio without changing pitch.
-    Uses rubberband with crisp transients to keep consonant attacks sharp,
-    falling back to FFmpeg atempo if rubberband is unavailable.
+    Slows down audio without changing pitch when speed < 0.995.
+    Uses rubberband with crisp transients to preserve articulate consonants.
     """
     if speed >= 0.995:
         return samples
@@ -711,10 +702,6 @@ def slow_down(samples, sr, speed):
     return samples
 
 
-# ============================================================================
-# 19. VOICEOVER TEXT PREPARATION
-# ============================================================================
-
 def prepare_tts_text(text):
     text = strip_audio_tags(text)
     text = (
@@ -726,7 +713,7 @@ def prepare_tts_text(text):
 
 
 # ============================================================================
-# 20. MAIN CHATTERBOX VOICE GENERATOR
+# 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR
 # ============================================================================
 
 def generate_chatterbox_voiceover(text):
@@ -771,7 +758,10 @@ def generate_chatterbox_voiceover(text):
                     ref_clip, exaggeration=VOICE_EXAGGERATION
                 )
             else:
-                tts_model.prepare_conditionals(ref_clip, norm_loudness=True)
+                try:
+                    tts_model.prepare_conditionals(ref_clip, norm_loudness=True)
+                except RuntimeError:
+                    tts_model.prepare_conditionals(ref_clip, norm_loudness=False)
             ref_emb = load_reference_embedding(tts_model, ref_clip)
         else:
             print("WARNING: Chatterbox will use its default voice.")
@@ -888,10 +878,7 @@ def generate_chatterbox_voiceover(text):
             ) from e
         print(f"Chatterbox error: {e}\nAttempting Edge-TTS fallback...")
 
-    # =========================================================================
-    # 21. EDGE-TTS FALLBACK
-    # =========================================================================
-
+    # Edge-TTS Fallback (ONLY when ALLOW_VOICE_FALLBACK=1)
     if not raw_generated and ALLOW_VOICE_FALLBACK:
         sentence_start_times = []
         try:
@@ -920,10 +907,7 @@ def generate_chatterbox_voiceover(text):
         except Exception as e:
             print(f"Edge-TTS fallback failed: {e}")
 
-    # =========================================================================
-    # 22. VOICE MASTERING (CLARITY EQ + LEVELING + GENTLE DE-ESSER)
-    # =========================================================================
-
+    # Transparent Clarity Mastering (balanced for naturally crisp articulate references)
     if raw_generated:
         match_eq = ""
         if ref_clip and os.path.exists(ref_clip):
@@ -941,9 +925,9 @@ def generate_chatterbox_voiceover(text):
         chain = [
             "aformat=sample_rates=44100:channel_layouts=mono",
             "highpass=f=75",
-            "equalizer=f=280:width_type=o:w=1.1:g=-1.8",
-            "equalizer=f=3000:width_type=o:w=1.2:g=1.8",
-            "treble=g=1.2:f=10000",
+            "equalizer=f=280:width_type=o:w=1.1:g=-1.5",
+            "equalizer=f=3000:width_type=o:w=1.2:g=1.0",
+            "treble=g=0.8:f=10000",
         ]
 
         if match_eq:
@@ -983,10 +967,6 @@ def generate_chatterbox_voiceover(text):
     else:
         raise RuntimeError("No usable voiceover was generated.")
 
-    # =========================================================================
-    # 23. ESTIMATE TIMESTAMPS IF FALLBACK WAS USED
-    # =========================================================================
-
     if len(sentence_start_times) != len(phrases):
         vo_dur = get_duration("voice.mp3")
         total_chars = max(sum(len(p) for p in phrases), 1)
@@ -1000,7 +980,7 @@ def generate_chatterbox_voiceover(text):
 
 
 # ============================================================================
-# 24. PIXABAY VIDEO SEARCH
+# 14. PIXABAY REAL CAMERA FOOTAGE
 # ============================================================================
 
 def detect_niche_keyword():
@@ -1059,10 +1039,10 @@ def download_visual_background(target_duration):
                             )
                             if video_url:
                                 vid_data = requests.get(video_url, timeout=60).content
-                                if len(vid_data) > 50000:
+                                if len(vid_data) > 50_000:
                                     with open("raw_video.mp4", "wb") as f:
                                         f.write(vid_data)
-                                    print("Downloaded real Pixabay footage.")
+                                    print(f"Downloaded real Pixabay footage (query='{q}').")
                                     return
         except Exception as e:
             print(f"Pixabay search warning: {e}")
@@ -1080,7 +1060,7 @@ def download_visual_background(target_duration):
 
 
 # ============================================================================
-# 25. ASMR AUDIO
+# 15. ASMR & PIANO AUDIO
 # ============================================================================
 
 def fetch_asmr_audio(matched_key, target_duration):
@@ -1120,28 +1100,27 @@ def fetch_asmr_audio(matched_key, target_duration):
     )
 
 
-# ============================================================================
-# 26. RELAXING PIANO
-# ============================================================================
-
 def fetch_relaxing_piano(target_duration):
     for filename in ["piano.mp3", "bgm.mp3", "audio/piano.mp3", "audio/default.mp3"]:
-        if os.path.exists(filename) and os.path.getsize(filename) > 10000:
+        if os.path.exists(filename) and os.path.getsize(filename) > 10_000:
             print(f"Using custom piano: {filename}")
             return filename
 
     excluded = {
         "asmr.mp3", "voice.mp3", "voice_raw.mp3", "voice_edge.mp3",
-        "voice_ref.mp3", "voice_ref.wav", "voice_ref - Copy (3).mp3",
-        "voice_ref_clean.mp3", "ref.mp3", "seed_ref.mp3",
-        "cloud_piano.mp3", "synth_piano.mp3"
-    }
+        "seed_ref.mp3", "cloud_piano.mp3", "synth_piano.mp3"
+    } | {os.path.basename(c) for c in REFERENCE_CANDIDATES}
+    if VOICE_REFERENCE_FILE:
+        excluded.add(os.path.basename(VOICE_REFERENCE_FILE))
 
     custom_tracks = [
         f for f in (
             glob.glob("*.mp3") + glob.glob("music/*.mp3") + glob.glob("audio/*.mp3")
         )
-        if os.path.basename(f) not in excluded and os.path.getsize(f) > 10000
+        if os.path.basename(f) not in excluded
+        and "voice_ref" not in os.path.basename(f).lower()
+        and "classic_reader" not in os.path.basename(f).lower()
+        and os.path.getsize(f) > 10_000
     ]
     if custom_tracks:
         chosen_custom = random.choice(custom_tracks)
@@ -1192,7 +1171,7 @@ def fetch_relaxing_piano(target_duration):
 
 
 # ============================================================================
-# 27. FINAL VIDEO RENDERING (UPGRADED PIANO CLARITY POCKET)
+# 16. FINAL VIDEO RENDERING (PIANO CLARITY POCKET + 0.35S LOOP DISSOLVE)
 # ============================================================================
 
 def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times):
@@ -1267,7 +1246,7 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
     )
 
-    # Cleared piano vocal-clarity pocket (100Hz HPF, -5dB @ 2.4kHz, 3.2kHz LPF, 0.28 vol)
+    # Cleared piano vocal-clarity pocket + sidechain ducking + 0.08Hz 3D ASMR drift
     a_filter = (
         f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
@@ -1303,16 +1282,18 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         "final_output.mp4"
     ]
 
-    print("\nRendering final video...")
+    print("\nRendering final Daily Calm video...")
     subprocess.run(cmd, check=True)
     print("Video rendering completed.")
 
 
 # ============================================================================
-# 28. CLOUDINARY / BACKUP UPLOAD
+# 17. UPLOADERS (CLOUDINARY + GITHUB RELEASE + LITTERBOX + CATBOX)
 # ============================================================================
 
-def upload_video_with_fallback():
+def upload_to_cloudinary():
+    if not raw_cloud_url:
+        return None
     try:
         upload_result = cloudinary.uploader.upload(
             "final_output.mp4",
@@ -1324,6 +1305,74 @@ def upload_video_with_fallback():
         return video_url
     except Exception as e:
         print(f"Cloudinary upload skipped: {e}")
+        return None
+
+
+def upload_to_github_release():
+    if not GITHUB_TOKEN or not GITHUB_REPOSITORY:
+        return None
+    try:
+        headers = {
+            "Authorization": f"Bearer {GITHUB_TOKEN}",
+            "Accept": "application/vnd.github+json"
+        }
+        tag_name = "rendered-videos"
+        rel_url = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/tags/{tag_name}"
+        r = requests.get(rel_url, headers=headers, timeout=20)
+        if r.status_code == 200:
+            release_id = r.json()["id"]
+        else:
+            create_r = requests.post(
+                f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases",
+                headers=headers,
+                json={
+                    "tag_name": tag_name,
+                    "name": "Rendered Videos",
+                    "body": "Automated Daily Calm MP4 renders",
+                    "draft": False,
+                    "prerelease": False
+                },
+                timeout=20
+            )
+            create_r.raise_for_status()
+            release_id = create_r.json()["id"]
+
+        safe_slug = re.sub(r'[^a-zA-Z0-9_-]+', '_', title.lower()).strip('_') or "calm"
+        asset_name = f"calm_row{row_id}_{safe_slug}_{int(time.time())}.mp4"
+        upload_url = (
+            f"https://uploads.github.com/repos/{GITHUB_REPOSITORY}/releases/"
+            f"{release_id}/assets?name={urllib.parse.quote(asset_name)}"
+        )
+        with open("final_output.mp4", "rb") as f:
+            up_r = requests.post(
+                upload_url,
+                headers={
+                    "Authorization": f"Bearer {GITHUB_TOKEN}",
+                    "Content-Type": "video/mp4"
+                },
+                data=f.read(),
+                timeout=120
+            )
+            up_r.raise_for_status()
+            dl_url = up_r.json().get("browser_download_url", "").strip()
+            if dl_url:
+                print(f"GitHub Release upload successful: {dl_url}")
+                return dl_url
+    except Exception as e:
+        print(f"GitHub Release upload skipped: {e}")
+    return None
+
+
+def upload_video_with_fallback():
+    if UPLOAD_PROVIDER == "github":
+        order = [upload_to_github_release, upload_to_cloudinary]
+    else:
+        order = [upload_to_cloudinary, upload_to_github_release]
+
+    for fn in order:
+        url = fn()
+        if url:
+            return url
 
     try:
         with open("final_output.mp4", "rb") as f:
@@ -1353,20 +1402,16 @@ def upload_video_with_fallback():
 
 
 # ============================================================================
-# 29. MAIN AUTOMATION
+# 18. MAIN AUTOMATION
 # ============================================================================
 
 def main():
     print("=" * 65)
-    print("AUTOMATED EMOTIONAL STORYTELLING VIDEO GENERATOR")
+    print("DAILY CALM — AUTOMATED VIDEO GENERATOR")
     print("=" * 65)
-    print(f"Title: {title}")
-    print(f"Niche: {niche}")
-    print(f"Voice model: {VOICE_MODEL}")
-    print(f"Voice speed: {VOICE_SPEED}")
-    print(f"Voice temperature: {VOICE_TEMPERATURE}")
-    print(f"Voice exaggeration: {VOICE_EXAGGERATION}")
-    print(f"Voice cfg weight: {VOICE_CFG_WEIGHT}")
+    print(f"Title: {title} | Niche: {niche}")
+    print(f"Voice model: {VOICE_MODEL} | speed: {VOICE_SPEED} | temp: {VOICE_TEMPERATURE}")
+    print(f"Exaggeration: {VOICE_EXAGGERATION} | cfg_weight: {VOICE_CFG_WEIGHT}")
 
     print("\nSTEP 1: Generating reference-matched voiceover...")
     sentence_start_times = generate_chatterbox_voiceover(overlay_text)
@@ -1376,23 +1421,22 @@ def main():
         12.0,
         round(VO_START_DELAY + vo_duration + EXTRA_TAIL_SECONDS, 2)
     )
-    print(f"Voiceover length: {vo_duration:.2f}s")
-    print(f"Total video duration: {total_duration:.2f}s")
+    print(f"Voiceover length: {vo_duration:.2f}s | Total video duration: {total_duration:.2f}s")
 
-    print("\nSTEP 3: Downloading background footage...")
+    print("\nSTEP 2: Downloading real background footage...")
     matched_key = detect_niche_keyword()
     download_visual_background(total_duration)
 
-    print("\nSTEP 4: Preparing ASMR audio...")
+    print("\nSTEP 3: Preparing ASMR audio...")
     fetch_asmr_audio(matched_key, total_duration)
 
-    print("\nSTEP 5: Preparing background piano...")
+    print("\nSTEP 4: Preparing background piano...")
     piano_file = fetch_relaxing_piano(total_duration)
 
-    print("\nSTEP 6: Rendering final video...")
+    print("\nSTEP 5: Rendering final video...")
     render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
 
-    print("\nSTEP 7: Uploading final video...")
+    print("\nSTEP 6: Uploading final video...")
     video_url = upload_video_with_fallback()
     if not video_url:
         raise RuntimeError("Video upload did not return a valid URL.")
@@ -1415,7 +1459,7 @@ def main():
         print("MAKE_WEBHOOK_URL is missing. Webhook skipped.")
 
     print("\n" + "=" * 65)
-    print("VIDEO AUTOMATION COMPLETED SUCCESSFULLY")
+    print("DAILY CALM VIDEO AUTOMATION COMPLETED SUCCESSFULLY")
     print("=" * 65)
 
 
