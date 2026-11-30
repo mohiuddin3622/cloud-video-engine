@@ -16,10 +16,11 @@ on:
         description: "Spotify Pedalboard vocal mastering preset"
         type: choice
         options:
+          - "calm_whisper"
+          - "warm_calm"
           - "whisper_intimate"
           - "warm_broadcast"
-          - "warm_calm"
-        default: "whisper_intimate"
+        default: "calm_whisper"
 
 permissions:
   contents: write
@@ -30,10 +31,10 @@ jobs:
     timeout-minutes: 90
 
     # Shared across Step 11 (reference check) and Step 12 (render).
-    # Automated Google Sheets runs default to cloned voice ('0') + 'whisper_intimate'.
+    # Automated Google Sheets runs default to cloned voice ('0') + 'calm_whisper'.
     env:
       USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
-      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'whisper_intimate' }}
+      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'calm_whisper' }}
 
     steps:
       - name: Checkout repository
@@ -156,7 +157,10 @@ jobs:
           # VOICE REFERENCE (ignored automatically when USE_DEFAULT_VOICE=1)
           VOICE_REFERENCE_FILE: ""
 
-          # CHATTERBOX STANDARD (auto-uses steady soft-whisper defaults when left blank)
+          # CHATTERBOX STANDARD
+          # Blank values inherit render_cloud.py's calm_whisper defaults:
+          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.62, exag 0.24, cfg 0.36, speed 0.94
+          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.70, exag 0.30, cfg 0.36, speed 0.94
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
           VOICE_EXAGGERATION: ""
@@ -168,8 +172,8 @@ jobs:
 
           # PACING & SPECTRAL MATCHING
           VOICE_SPEED: ""
-          STANZA_PAUSE_SEC: "1.05"
-          FINAL_PAUSE_SEC: "1.40"
+          STANZA_PAUSE_SEC: "1.15"
+          FINAL_PAUSE_SEC: "1.50"
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.30"
 
