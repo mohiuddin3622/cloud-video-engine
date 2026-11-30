@@ -16,10 +16,10 @@ on:
         description: "Spotify Pedalboard vocal mastering preset"
         type: choice
         options:
+          - "whisper_intimate"
           - "warm_broadcast"
           - "warm_calm"
-          - "whisper_intimate"
-        default: "warm_broadcast"
+        default: "whisper_intimate"
 
 permissions:
   contents: write
@@ -30,10 +30,10 @@ jobs:
     timeout-minutes: 90
 
     # Shared across Step 11 (reference check) and Step 12 (render).
-    # Automated Google Sheets runs use the fallback values ('0' and 'warm_broadcast').
+    # Automated Google Sheets runs default to cloned voice ('0') + 'whisper_intimate'.
     env:
       USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
-      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'warm_broadcast' }}
+      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'whisper_intimate' }}
 
     steps:
       - name: Checkout repository
@@ -156,11 +156,7 @@ jobs:
           # VOICE REFERENCE (ignored automatically when USE_DEFAULT_VOICE=1)
           VOICE_REFERENCE_FILE: ""
 
-          # CHATTERBOX STANDARD
-          # Leave VOICE_TEMPERATURE / VOICE_EXAGGERATION / VOICE_CFG_WEIGHT / VOICE_SPEED blank
-          # to auto-apply the script's mode defaults:
-          #   - Cloned whisper/calm (USE_DEFAULT_VOICE=0): temp 0.62, exag 0.25, cfg 0.42, speed 0.96
-          #   - Built-in voice      (USE_DEFAULT_VOICE=1): temp 0.70, exag 0.32, cfg 0.38, speed 0.94
+          # CHATTERBOX STANDARD (auto-uses steady soft-whisper defaults when left blank)
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
           VOICE_EXAGGERATION: ""
