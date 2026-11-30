@@ -127,10 +127,10 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Steady soft-whisper defaults for cloned voice_ref.wav (or calm defaults for built-in voice)
+# Calm-whisper defaults for cloned voice_ref.wav (or soft calm defaults for built-in voice)
 VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70 if USE_DEFAULT_VOICE else 0.62)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.32 if USE_DEFAULT_VOICE else 0.25)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.38 if USE_DEFAULT_VOICE else 0.42)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.24)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 3))
@@ -143,8 +143,8 @@ VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
 USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
-# Options: "warm_broadcast" (default), "warm_calm", "whisper_intimate"
-PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "warm_broadcast").strip().lower()
+# Options: "calm_whisper" (default), "warm_calm", "whisper_intimate", "warm_broadcast"
+PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "calm_whisper").strip().lower()
 
 
 # ============================================================================
@@ -173,9 +173,9 @@ REFERENCE_CANDIDATES = [
 # 6. PACING, MASTERING & STUDIO TIMING
 # ============================================================================
 
-VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.94 if USE_DEFAULT_VOICE else 0.96)))
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.05)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.40)
+VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.94)))
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.15)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.50)
 
 # Gentle 1-octave spectral match (kept at 0.30 so 4-8 kHz breath hiss is never over-boosted)
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.30)
@@ -425,9 +425,10 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
     return audio
 
 
-def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_broadcast", room_amount=0.0):
+def apply_pedalboard_mastering(in_wav, out_wav, preset="calm_whisper", room_amount=0.0):
     """
-    Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz for warm, clear, broadcast-ready TTS.
+    Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz for warm, calm, clear TTS.
+    Presets: 'calm_whisper' (default), 'warm_calm', 'whisper_intimate', 'warm_broadcast'.
     Returns True if processed cleanly, False if Pedalboard is unavailable (triggers FFmpeg fallback).
     """
     try:
@@ -451,7 +452,18 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_broadcast", room_am
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        if preset == "warm_calm":
+        if preset == "calm_whisper":
+            # Combined soothing chest warmth + soft breath air + even whisper leveling
+            plugins = [
+                HighpassFilter(cutoff_frequency_hz=65.0),
+                LowShelfFilter(cutoff_frequency_hz=155.0, gain_db=2.2, q=0.707),
+                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-1.8, q=1.1),
+                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=1.1, q=1.0),
+                HighShelfFilter(cutoff_frequency_hz=9500.0, gain_db=0.6, q=0.707),
+                Compressor(threshold_db=-23.0, ratio=2.6, attack_ms=14.0, release_ms=200.0),
+                Gain(gain_db=3.0),
+            ]
+        elif preset == "warm_calm":
             plugins = [
                 HighpassFilter(cutoff_frequency_hz=65.0),
                 LowShelfFilter(cutoff_frequency_hz=155.0, gain_db=2.2, q=0.707),
@@ -472,7 +484,7 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_broadcast", room_am
                 Gain(gain_db=3.5),
             ]
         else:
-            # "warm_broadcast" (default): rich warmth + crisp 3.1 kHz clarity + broadcast leveling
+            # "warm_broadcast": rich warmth + crisp 3.1 kHz clarity + broadcast leveling
             plugins = [
                 HighpassFilter(cutoff_frequency_hz=75.0),
                 LowShelfFilter(cutoff_frequency_hz=165.0, gain_db=2.0, q=0.707),
@@ -1082,10 +1094,11 @@ def generate_chatterbox_voiceover(text):
             # Pure FFmpeg fallback chain (if USE_PEDALBOARD=0 or pedalboard is not installed)
             chain = [
                 "aformat=sample_rates=44100:channel_layouts=mono",
-                "highpass=f=75",
-                "equalizer=f=280:width_type=o:w=1.1:g=-1.5",
-                "equalizer=f=3000:width_type=o:w=1.2:g=1.0",
-                "treble=g=0.8:f=10000",
+                "highpass=f=65",
+                "equalizer=f=155:width_type=o:w=1.2:g=2.2",
+                "equalizer=f=280:width_type=o:w=1.1:g=-1.8",
+                "equalizer=f=2800:width_type=o:w=1.2:g=1.1",
+                "treble=g=0.6:f=9500",
             ]
             if match_eq:
                 chain.append(match_eq)
