@@ -119,7 +119,7 @@ def _env_int(name, default):
 
 
 # ============================================================================
-# 4. VOICE GENERATION SETTINGS (BUILT-IN DEFAULT VOICE OR REFERENCE CLONING)
+# 4. VOICE GENERATION & SPOTIFY PEDALBOARD SETTINGS
 # ============================================================================
 
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
@@ -127,10 +127,10 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Chatterbox Standard controls (calm defaults when using built-in voice)
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.32 if USE_DEFAULT_VOICE else 0.42)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.38 if USE_DEFAULT_VOICE else 0.50)
+# Steady soft-whisper defaults for cloned voice_ref.wav (or calm defaults for built-in voice)
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70 if USE_DEFAULT_VOICE else 0.62)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.32 if USE_DEFAULT_VOICE else 0.25)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.38 if USE_DEFAULT_VOICE else 0.42)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 3))
@@ -140,6 +140,11 @@ VOICE_SEED = _env_int("VOICE_SEED", 1234)
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
 DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
+
+# Spotify Pedalboard vocal mastering controls
+USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
+# Options: "warm_broadcast" (default), "warm_calm", "whisper_intimate"
+PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "warm_broadcast").strip().lower()
 
 
 # ============================================================================
@@ -168,12 +173,12 @@ REFERENCE_CANDIDATES = [
 # 6. PACING, MASTERING & STUDIO TIMING
 # ============================================================================
 
-VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.94 if USE_DEFAULT_VOICE else 1.00)))
+VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.94 if USE_DEFAULT_VOICE else 0.96)))
 STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.05)
 FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.40)
 
-# Gentle 1-octave spectral match (used only when cloning a reference clip)
-SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.45)
+# Gentle 1-octave spectral match (kept at 0.30 so 4-8 kHz breath hiss is never over-boosted)
+SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.30)
 SPECTRAL_MATCH_MAX_DB = 2.5
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
@@ -397,7 +402,7 @@ def prepare_poetic_lines(text, sentence_start_times=None):
 
 
 # ============================================================================
-# 10. AUDIO UTILITIES
+# 10. AUDIO UTILITIES & SPOTIFY PEDALBOARD MASTERING
 # ============================================================================
 
 def get_duration(filename):
@@ -418,6 +423,88 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
         audio[:n] *= np.linspace(0.0, 1.0, n, dtype=np.float32)
         audio[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
     return audio
+
+
+def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_broadcast", room_amount=0.0):
+    """
+    Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz for warm, clear, broadcast-ready TTS.
+    Returns True if processed cleanly, False if Pedalboard is unavailable (triggers FFmpeg fallback).
+    """
+    try:
+        from pedalboard import (
+            Pedalboard,
+            HighpassFilter,
+            LowShelfFilter,
+            PeakFilter,
+            HighShelfFilter,
+            Compressor,
+            Gain,
+            Reverb,
+            Limiter,
+        )
+    except Exception as e:
+        print(f"Spotify Pedalboard not installed ({e}); using FFmpeg mastering chain.")
+        return False
+
+    try:
+        audio, sr = sf.read(in_wav, dtype="float32")
+        if audio.ndim > 1:
+            audio = audio.mean(axis=1)
+
+        if preset == "warm_calm":
+            plugins = [
+                HighpassFilter(cutoff_frequency_hz=65.0),
+                LowShelfFilter(cutoff_frequency_hz=155.0, gain_db=2.2, q=0.707),
+                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-1.8, q=1.1),
+                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=1.0, q=1.0),
+                HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=-0.5, q=0.707),
+                Compressor(threshold_db=-22.0, ratio=2.2, attack_ms=18.0, release_ms=220.0),
+                Gain(gain_db=2.0),
+            ]
+        elif preset == "whisper_intimate":
+            plugins = [
+                HighpassFilter(cutoff_frequency_hz=75.0),
+                LowShelfFilter(cutoff_frequency_hz=160.0, gain_db=1.6, q=0.707),
+                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-2.0, q=1.1),
+                PeakFilter(cutoff_frequency_hz=3000.0, gain_db=1.4, q=1.1),
+                HighShelfFilter(cutoff_frequency_hz=9500.0, gain_db=1.5, q=0.707),
+                Compressor(threshold_db=-24.0, ratio=3.0, attack_ms=10.0, release_ms=160.0),
+                Gain(gain_db=3.5),
+            ]
+        else:
+            # "warm_broadcast" (default): rich warmth + crisp 3.1 kHz clarity + broadcast leveling
+            plugins = [
+                HighpassFilter(cutoff_frequency_hz=75.0),
+                LowShelfFilter(cutoff_frequency_hz=165.0, gain_db=2.0, q=0.707),
+                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-2.2, q=1.2),
+                PeakFilter(cutoff_frequency_hz=3100.0, gain_db=1.8, q=1.0),
+                HighShelfFilter(cutoff_frequency_hz=9500.0, gain_db=1.2, q=0.707),
+                Compressor(threshold_db=-20.0, ratio=2.8, attack_ms=12.0, release_ms=160.0),
+                Gain(gain_db=2.5),
+            ]
+
+        if room_amount > 0.0:
+            wet = min(0.12, room_amount * 0.40)
+            plugins.append(
+                Reverb(
+                    room_size=0.15,
+                    damping=0.85,
+                    wet_level=wet,
+                    dry_level=1.0 - wet,
+                    width=0.5,
+                )
+            )
+
+        plugins.append(Limiter(threshold_db=-1.5, release_ms=100.0))
+
+        board = Pedalboard(plugins)
+        processed = board(audio, sr)
+        sf.write(out_wav, np.asarray(processed, dtype=np.float32), sr, subtype="FLOAT")
+        print(f"Applied Spotify Pedalboard mastering (preset='{preset}', sr={sr} Hz).")
+        return True
+    except Exception as e:
+        print(f"Spotify Pedalboard processing skipped ({e}); falling back to FFmpeg chain.")
+        return False
 
 
 # ============================================================================
@@ -678,7 +765,7 @@ def pitch_variation(wav, sr):
 def slow_down(samples, sr, speed):
     """
     Slows down audio without changing pitch when speed < 0.995.
-    Uses rubberband with crisp transients to preserve articulate consonants.
+    Uses rubberband with crisp transients to preserve consonants cleanly.
     """
     if speed >= 0.995:
         return samples
@@ -719,7 +806,7 @@ def prepare_tts_text(text):
 
 
 # ============================================================================
-# 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR
+# 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR + SPOTIFY PEDALBOARD MASTERING
 # ============================================================================
 
 def generate_chatterbox_voiceover(text):
@@ -919,7 +1006,7 @@ def generate_chatterbox_voiceover(text):
         except Exception as e:
             print(f"Edge-TTS fallback failed: {e}")
 
-    # Transparent Clarity Mastering
+    # Broadcast Mastering: Optional Ref Spectral Match -> Spotify Pedalboard -> FFmpeg De-Esser & Loudnorm
     if raw_generated:
         match_eq = ""
         if ref_clip and os.path.exists(ref_clip):
@@ -938,48 +1025,99 @@ def generate_chatterbox_voiceover(text):
             if f_gen:
                 print(f"PITCH REPORT (built-in voice): generated={f_gen:.1f} Hz")
 
-        chain = [
-            "aformat=sample_rates=44100:channel_layouts=mono",
-            "highpass=f=75",
-            "equalizer=f=280:width_type=o:w=1.1:g=-1.5",
-            "equalizer=f=3000:width_type=o:w=1.2:g=1.0",
-            "treble=g=0.8:f=10000",
-        ]
+        pb_done = False
+        if USE_PEDALBOARD:
+            # Stage 1: Upsample to 44.1 kHz float WAV (+ optional reference tone match) before Pedalboard
+            pre_chain = ["aformat=sample_rates=44100:channel_layouts=mono"]
+            if match_eq:
+                pre_chain.append(match_eq)
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", "voice_raw.wav",
+                        "-af", ",".join(pre_chain),
+                        "-ar", "44100", "-ac", "1", "-c:a", "pcm_f32le",
+                        "voice_44k.wav"
+                    ],
+                    check=True,
+                    capture_output=True
+                )
+                # Stage 2: Spotify Pedalboard C++ studio EQ, compression, optional room, and limiter
+                pb_done = apply_pedalboard_mastering(
+                    "voice_44k.wav",
+                    "voice_pb.wav",
+                    preset=PEDALBOARD_PRESET,
+                    room_amount=VOICE_ROOM,
+                )
+            except Exception as e_pre:
+                print(f"Pedalboard pre-stage skipped: {e_pre}")
 
-        if match_eq:
-            chain.append(match_eq)
-
-        if VOICE_ROOM > 0:
-            chain.append(
-                f"aecho=0.9:0.9:40|85:{VOICE_ROOM:.3f}|{VOICE_ROOM / 2:.3f}"
-            )
-
-        chain += [
-            "acompressor=threshold=0.14:ratio=1.8:attack=18:release=200:makeup=1.1",
-            "deesser=i=0.22:m=0.35:f=0.50:s=o",
-            "loudnorm=I=-14:TP=-1.5:LRA=8",
-            "pan=stereo|c0=c0|c1=c0",
-        ]
-
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", "voice_raw.wav",
-                    "-af", ",".join(chain),
-                    "-ar", "44100", "-ac", "2", "voice.mp3"
-                ],
-                check=True
-            )
-        except Exception as e:
-            print(f"Mastering fallback: {e}")
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", "voice_raw.wav",
-                    "-af", "loudnorm=I=-14",
-                    "-ar", "44100", "-ac", "2", "voice.mp3"
-                ],
-                check=True
-            )
+        if pb_done:
+            # Stage 3: FFmpeg sibilance control + EBU R128 broadcast loudness (-14 LUFS, LRA=6)
+            finish_chain = [
+                "deesser=i=0.26:m=0.40:f=0.50:s=o",
+                "loudnorm=I=-14:TP=-1.5:LRA=6",
+                "pan=stereo|c0=c0|c1=c0",
+            ]
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", "voice_pb.wav",
+                        "-af", ",".join(finish_chain),
+                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                    ],
+                    check=True
+                )
+            except Exception as e_fin:
+                print(f"Post-Pedalboard finishing fallback: {e_fin}")
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", "voice_pb.wav",
+                        "-af", "loudnorm=I=-14,pan=stereo|c0=c0|c1=c0",
+                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                    ],
+                    check=True
+                )
+        else:
+            # Pure FFmpeg fallback chain (if USE_PEDALBOARD=0 or pedalboard is not installed)
+            chain = [
+                "aformat=sample_rates=44100:channel_layouts=mono",
+                "highpass=f=75",
+                "equalizer=f=280:width_type=o:w=1.1:g=-1.5",
+                "equalizer=f=3000:width_type=o:w=1.2:g=1.0",
+                "treble=g=0.8:f=10000",
+            ]
+            if match_eq:
+                chain.append(match_eq)
+            if VOICE_ROOM > 0:
+                chain.append(
+                    f"aecho=0.9:0.9:40|85:{VOICE_ROOM:.3f}|{VOICE_ROOM / 2:.3f}"
+                )
+            chain += [
+                "acompressor=threshold=0.08:ratio=2.6:attack=15:release=180:makeup=1.25",
+                "deesser=i=0.28:m=0.40:f=0.50:s=o",
+                "loudnorm=I=-14:TP=-1.5:LRA=6",
+                "pan=stereo|c0=c0|c1=c0",
+            ]
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", "voice_raw.wav",
+                        "-af", ",".join(chain),
+                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                    ],
+                    check=True
+                )
+            except Exception as e:
+                print(f"Mastering fallback: {e}")
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", "voice_raw.wav",
+                        "-af", "loudnorm=I=-14",
+                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                    ],
+                    check=True
+                )
     else:
         raise RuntimeError("No usable voiceover was generated.")
 
@@ -1187,7 +1325,7 @@ def fetch_relaxing_piano(target_duration):
 
 
 # ============================================================================
-# 16. FINAL VIDEO RENDERING (PIANO CLARITY POCKET + 0.35S LOOP DISSOLVE)
+# 16. FINAL VIDEO RENDERING (WHISPER-SENSITIVE SIDECHAIN PIANO + 0.35S LOOP)
 # ============================================================================
 
 def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times):
@@ -1262,7 +1400,7 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
     )
 
-    # Cleared piano vocal-clarity pocket + sidechain ducking + 0.08Hz 3D ASMR drift
+    # Whisper-sensitive piano pocket + sidechain ducking + 0.08Hz 3D ASMR drift
     a_filter = (
         f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
@@ -1272,8 +1410,8 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         f"equalizer=f=2400:width_type=o:w=1.8:g=-5.0,"
         f"lowpass=f=3200,"
         f"extrastereo=m=1.30,"
-        f"volume=0.28[piano_eq];"
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.03:ratio=5:attack=35:release=600:makeup=1[piano_ducked];"
+        f"volume=0.22[piano_eq];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.02:ratio=5:attack=30:release=600:makeup=1[piano_ducked];"
         f"[2:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
         f"volume={ASMR_VOLUME:.2f}[asmr_soft];"
@@ -1428,9 +1566,12 @@ def main():
     print(f"Title: {title} | Niche: {niche}")
     print(
         f"Voice model: {VOICE_MODEL} | use_default_voice: {USE_DEFAULT_VOICE} | "
-        f"speed: {VOICE_SPEED} | temp: {VOICE_TEMPERATURE}"
+        f"pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
     )
-    print(f"Exaggeration: {VOICE_EXAGGERATION} | cfg_weight: {VOICE_CFG_WEIGHT}")
+    print(
+        f"Speed: {VOICE_SPEED} | Temp: {VOICE_TEMPERATURE} | "
+        f"Exaggeration: {VOICE_EXAGGERATION} | CFG: {VOICE_CFG_WEIGHT}"
+    )
 
     print("\nSTEP 1: Generating voiceover...")
     sentence_start_times = generate_chatterbox_voiceover(overlay_text)
