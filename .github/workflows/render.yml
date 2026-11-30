@@ -171,9 +171,9 @@ jobs:
           ALLOW_VOICE_FALLBACK: "0"
 
           # PACING & SPECTRAL MATCHING
-          VOICE_SPEED: ""
-          STANZA_PAUSE_SEC: "1.15"
-          FINAL_PAUSE_SEC: "1.50"
+          VOICE_SPEED: "1.00"
+          STANZA_PAUSE_SEC: "0.70"
+          FINAL_PAUSE_SEC: "1.00"
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.30"
 
