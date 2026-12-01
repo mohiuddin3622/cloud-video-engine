@@ -127,10 +127,10 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Calm-whisper defaults for cloned voice_ref.wav (or soft calm defaults for built-in voice)
+# Calm-whisper defaults with natural, un-dragged pacing
 VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70 if USE_DEFAULT_VOICE else 0.62)
 VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.24)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.48)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 3))
@@ -173,9 +173,10 @@ REFERENCE_CANDIDATES = [
 # 6. PACING, MASTERING & STUDIO TIMING
 # ============================================================================
 
-VOICE_SPEED = min(1.0, max(0.6, _env_float("VOICE_SPEED", 0.94)))
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.15)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.50)
+# Supports 0.60x (slower) up to 1.50x (faster) without pitch shift
+VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 1.00)))
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.70)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.95)
 
 # Gentle 1-octave spectral match (kept at 0.30 so 4-8 kHz breath hiss is never over-boosted)
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.30)
@@ -624,7 +625,7 @@ def prepare_reference_voice_clip():
 
 
 # ============================================================================
-# 12. SPEAKER EMBEDDING, 1-OCTAVE SPECTRAL MATCH, PITCH & CRISP SPEED
+# 12. SPEAKER EMBEDDING, 1-OCTAVE SPECTRAL MATCH, PITCH & BIDIRECTIONAL SPEED
 # ============================================================================
 
 def _unit(v):
@@ -774,16 +775,16 @@ def pitch_variation(wav, sr):
         return 0.0
 
 
-def slow_down(samples, sr, speed):
+def adjust_speed(samples, sr, speed):
     """
-    Slows down audio without changing pitch when speed < 0.995.
-    Uses rubberband with crisp transients to preserve consonants cleanly.
+    Adjusts speech tempo (0.60x to 1.50x) without changing pitch.
+    Uses rubberband with crisp transients to preserve consonants, with atempo fallback.
     """
-    if speed >= 0.995:
+    if abs(speed - 1.0) < 0.005:
         return samples
 
     try:
-        sf.write("_slow_in.wav", samples.astype(np.float32), sr)
+        sf.write("_speed_in.wav", samples.astype(np.float32), sr)
         filters = [
             f"rubberband=tempo={speed:.3f}:formant=preserved:transients=crisp",
             f"atempo={speed:.3f}"
@@ -791,16 +792,20 @@ def slow_down(samples, sr, speed):
         for af in filters:
             try:
                 subprocess.run(
-                    ["ffmpeg", "-y", "-i", "_slow_in.wav", "-af", af, "_slow_out.wav"],
+                    [
+                        "ffmpeg", "-y", "-i", "_speed_in.wav",
+                        "-af", af, "-ar", str(sr), "-ac", "1",
+                        "_speed_out.wav"
+                    ],
                     check=True,
                     capture_output=True
                 )
-                out, _ = sf.read("_slow_out.wav", dtype="float32")
+                out, _ = sf.read("_speed_out.wav", dtype="float32")
                 if out.ndim > 1:
                     out = out.mean(axis=1)
                 return out
             except Exception as e:
-                print(f"Speed filter skipped: {e}")
+                print(f"Speed filter skipped ({af}): {e}")
     except Exception as e:
         print(f"Speed adjustment skipped: {e}")
 
@@ -952,7 +957,7 @@ def generate_chatterbox_voiceover(text):
             else:
                 best_wav = takes[0][0]
 
-            best_wav = slow_down(best_wav, sr, VOICE_SPEED)
+            best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
             best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=25)
             segments.append(best_wav)
             cumulative_samples += len(best_wav)
