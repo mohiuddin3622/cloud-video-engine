@@ -176,15 +176,15 @@ REFERENCE_CANDIDATES = [
 # ============================================================================
 
 # Supports 0.60x (slower) up to 1.50x (faster) without pitch shift
-VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 0.95)))
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 1.35)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.45)
+VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 1.00)))
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.85)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.05)
 
 # 1-octave spectral match + high-frequency boost guard (prevents 4-8 kHz breath hiss boost)
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.55)
 SPECTRAL_MATCH_MAX_DB = 4.0
 SPECTRAL_MATCH_HF_MAX_BOOST_DB = 1.2
-# Gentle formant-preserving pitch calibration when generated median F0 drifts >= 0.45 semitones
+# Gentle formant-preserving pitch calibration (per-stanza + global safety check)
 PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.55)))
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
@@ -193,7 +193,8 @@ VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
 EXTRA_TAIL_SECONDS = 2.8      # Ambient chord tail after voiceover ends
 AUDIO_FADE_DURATION = 1.50    # Smooth 1.50s audio fade-out
 VIDEO_FADE_DURATION = 0.35    # 0.35s visual micro-dissolve for seamless Reels loop
-ASMR_VOLUME = 0.05            # Subtle ASMR bed (set to 0.00 for pure piano)
+PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.13)))
+ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.015)))
 
 
 # ============================================================================
@@ -937,7 +938,7 @@ def pitch_variation(wav, sr):
 
 
 def trim_take_edges(wav_np, sr):
-    """Gently trims excessive dead silence at stanza boundaries while keeping breath attacks/tails."""
+    """Gently trims excessive dead silence and low-level Chatterbox linger tails."""
     audio = np.asarray(wav_np, dtype=np.float32)
     frame_n = max(1, int(0.010 * sr))
     n_frames = len(audio) // frame_n
@@ -947,14 +948,77 @@ def trim_take_edges(wav_np, sr):
     rms = np.sqrt(np.mean(frames * frames, axis=1))
     nonzero = rms[rms > 1e-5]
     active_rms = float(np.percentile(nonzero, 85)) if len(nonzero) else 0.05
-    thresh = max(1e-4, active_rms * 0.015)
-    active = np.where(rms >= thresh)[0]
-    if not len(active):
+    lead_thresh = max(1e-4, active_rms * 0.018)
+    tail_thresh = max(1e-4, active_rms * 0.045)
+    lead_active = np.where(rms >= lead_thresh)[0]
+    tail_active = np.where(rms >= tail_thresh)[0]
+    if not len(lead_active) or not len(tail_active):
         return audio
-    start_idx = max(0, int(active[0]) * frame_n - int(0.08 * sr))
-    end_idx = min(len(audio), (int(active[-1]) + 1) * frame_n + int(0.16 * sr))
-    trimmed = audio[start_idx:end_idx]
-    return trimmed if len(trimmed) >= int(sr * 0.25) else audio
+    start_idx = max(0, int(lead_active[0]) * frame_n - int(0.08 * sr))
+    end_idx = min(len(audio), (int(tail_active[-1]) + 1) * frame_n + int(0.14 * sr))
+    if end_idx <= start_idx + int(sr * 0.25):
+        return audio
+    return audio[start_idx:end_idx]
+
+
+def trailing_pitch_spike(wav, sr, take_f0):
+    """
+    Detects unnatural upward sing-song/warble artifacts in the final 0.45s of a take
+    (e.g., Chatterbox stretching the final vowel upward). Returns penalty >= 0.0.
+    """
+    if not take_f0 or take_f0 <= 0 or len(wav) < int(sr * 0.7):
+        return 0.0
+    try:
+        tail = wav[-int(sr * 0.45):]
+        tail_f0 = median_pitch_hz_array(tail, sr)
+        if tail_f0 and tail_f0 > take_f0 * 1.28:
+            return float(np.clip((tail_f0 / take_f0 - 1.28) * 0.15, 0.0, 0.08))
+    except Exception:
+        pass
+    return 0.0
+
+
+def align_stanza_pitch_samples(wav_np, sr, f_ref, f_take):
+    """
+    Applies a clamped formant-preserving pitch alignment to an individual stanza
+    if its median F0 drifts >= 0.70 semitones from the reference voice.
+    Prevents stanza-to-stanza pitch jumps (e.g., 81 Hz -> 108 Hz).
+    """
+    if PITCH_MATCH_STRENGTH <= 0 or not f_ref or not f_take or f_ref <= 0 or f_take <= 0:
+        return wav_np
+    semitones_diff = float(12.0 * np.log2(f_ref / f_take))
+    if abs(semitones_diff) < 0.70:
+        return wav_np
+
+    nudge_st = float(np.clip(semitones_diff * PITCH_MATCH_STRENGTH, -1.6, 1.6))
+    pitch_ratio = float(2.0 ** (nudge_st / 12.0))
+    try:
+        sf.write("_stanza_pitch_in.wav", np.asarray(wav_np, dtype=np.float32), sr)
+        for af in [
+            f"rubberband=pitch={pitch_ratio:.4f}:formant=preserved:pitchq=quality:transients=crisp:window=short",
+            f"rubberband=pitch={pitch_ratio:.4f}:formant=preserved:transients=crisp",
+        ]:
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", "_stanza_pitch_in.wav",
+                        "-af", af, "-ar", str(sr), "-ac", "1",
+                        "_stanza_pitch_out.wav"
+                    ],
+                    check=True,
+                    capture_output=True
+                )
+                out, _ = sf.read("_stanza_pitch_out.wav", dtype="float32")
+                if out.ndim > 1:
+                    out = out.mean(axis=1)
+                if len(out) >= int(sr * 0.25):
+                    print(f"Stanza pitch nudge: {f_take:.1f} Hz -> {nudge_st:+.2f} st")
+                    return out
+            except Exception:
+                continue
+    except Exception as e:
+        print(f"Stanza pitch nudge skipped: {e}")
+    return wav_np
 
 
 def adjust_speed(samples, sr, speed):
@@ -1168,31 +1232,39 @@ def generate_chatterbox_voiceover(text):
 
                 wav_np = trim_take_edges(wav_np, sr)
                 score = voice_similarity(tts_model, ref_emb, wav_np, sr)
-                f0_take = median_pitch_hz_array(wav_np, sr) if n_takes > 1 else None
+                f0_take = median_pitch_hz_array(wav_np, sr)
                 var = pitch_variation(wav_np, sr) if n_takes > 1 else 0.0
+                tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
+                dur_take = len(wav_np) / float(sr)
+                expected_max_dur = max(3.6, len(phrase) * 0.145)
+                dur_pen = 0.04 if dur_take > expected_max_dur else 0.0
                 print(
                     f"Take {c + 1}/{n_takes}: "
                     f"similarity={score if score is None else round(score, 4)}, "
                     f"f0={f0_take if f0_take is None else round(f0_take, 1)} Hz, "
-                    f"pitch variation={var:.3f}, dur={len(wav_np)/sr:.2f}s"
+                    f"pitch variation={var:.3f}, dur={dur_take:.2f}s"
+                    f"{' [tail-spike]' if tail_pen > 0 else ''}"
+                    f"{' [long-dur]' if dur_pen > 0 else ''}"
                 )
-                takes.append((wav_np, score, var, f0_take))
+                takes.append((wav_np, score, var, f0_take, tail_pen + dur_pen))
 
             scored = [t for t in takes if t[1] is not None]
             if scored:
                 top = max(t[1] for t in scored)
-                close = [t for t in scored if t[1] >= top - 0.015]
+                close = [t for t in scored if t[1] >= top - 0.030]
 
                 def _take_rank(t):
-                    _, sim, var_t, f0_t = t
-                    rank = sim
+                    _, sim, var_t, f0_t, glitch_pen = t
+                    rank = sim - glitch_pen
                     if ref_f0 and f0_t and f0_t > 0:
-                        rank -= 0.04 * abs(np.log2(f0_t / ref_f0))
+                        rank -= 0.09 * abs(np.log2(f0_t / ref_f0))
                     if ref_var and ref_var > 0 and var_t > 0:
-                        rank -= 0.02 * abs(var_t - ref_var)
+                        rank -= 0.03 * abs(var_t - ref_var)
+                        if var_t > ref_var * 1.35:
+                            rank -= 0.025
                     return rank
 
-                best_wav, best_score, best_var, best_f0 = max(close, key=_take_rank)
+                best_wav, best_score, best_var, best_f0, _ = max(close, key=_take_rank)
                 similarities.append(best_score)
                 print(
                     f"Selected take: similarity={best_score:.4f}, "
@@ -1200,8 +1272,9 @@ def generate_chatterbox_voiceover(text):
                     f"pitch variation={best_var:.3f}"
                 )
             else:
-                best_wav = takes[0][0]
+                best_wav, _, _, best_f0, _ = takes[0]
 
+            best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
             best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
             best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=25)
             segments.append(best_wav)
@@ -1538,8 +1611,8 @@ def fetch_asmr_audio(matched_key, target_duration):
     subprocess.run(
         [
             "ffmpeg", "-y", "-f", "lavfi",
-            "-i", f"anoisesrc=d={target_duration:.2f}:c=pink:r=44100:a=0.10",
-            "-af", "bandpass=f=900:width_type=h:w=700,tremolo=f=0.4:d=0.35,extrastereo=m=2.0",
+            "-i", f"anoisesrc=d={target_duration:.2f}:c=pink:r=44100:a=0.035",
+            "-af", "bandpass=f=700:width_type=h:w=500,lowpass=f=1800,tremolo=f=0.3:d=0.25,extrastereo=m=1.6",
             "asmr.mp3"
         ],
         check=True
@@ -1692,24 +1765,25 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
     )
 
-    # Whisper-sensitive piano pocket + sidechain ducking + 0.08Hz 3D ASMR drift
+    # Whisper-sensitive piano pocket + smooth sidechain ducking + subtle ASMR drift
     a_filter = (
         f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
         f"asplit=2[voice_main][voice_sc];"
         f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"highpass=f=150,"
+        f"highpass=f=180,"
+        f"equalizer=f=500:width_type=o:w=1.5:g=-3.0,"
         f"equalizer=f=2400:width_type=o:w=1.8:g=-5.0,"
-        f"lowpass=f=3200,"
-        f"extrastereo=m=1.30,"
-        f"volume=0.22[piano_eq];"
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.02:ratio=5:attack=30:release=600:makeup=1[piano_ducked];"
+        f"lowpass=f=2800,"
+        f"extrastereo=m=1.25,"
+        f"volume={PIANO_VOLUME:.2f}[piano_eq];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.015:ratio=4:attack=25:release=900:makeup=1[piano_ducked];"
         f"[2:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
-        f"volume={ASMR_VOLUME:.2f}[asmr_soft];"
+        f"volume={ASMR_VOLUME:.3f}[asmr_soft];"
         f"[piano_ducked][asmr_soft][voice_main]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
         f"alimiter=limit=0.95,"
-        f"afade=t=in:st=0:d=0.35,"
+        f"afade=t=in:st=0:d=0.15,"
         f"afade=t=out:st={audio_fade_start:.2f}:d={AUDIO_FADE_DURATION}[a]"
     )
 
