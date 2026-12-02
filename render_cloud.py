@@ -65,29 +65,26 @@ try:
 except Exception:
     payload = {}
 
-row_id = str(payload.get("row_id", "1")).strip()
-title = str(payload.get("title", "Daily Calm")).strip()
-niche = str(payload.get("niche", "rain")).lower().strip()
+if not isinstance(payload, dict):
+    payload = {}
+
+row_id = str(payload.get("row_id") or "1").strip()
+title = str(payload.get("title") or "Daily Calm").strip()
+niche = str(payload.get("niche") or "rain").lower().strip()
 
 overlay_text = str(
-    payload.get(
-        "overlay_text",
-        "Peace comes from within.\n\nDo not seek it without."
-    )
+    payload.get("overlay_text")
+    or "Peace comes from within.\n\nDo not seek it without."
 ).strip()
 
 search_keyword = str(
-    payload.get(
-        "search_keyword",
-        "rain drops window dark night"
-    )
+    payload.get("search_keyword")
+    or "rain drops window dark night"
 ).strip()
 
 caption = str(
-    payload.get(
-        "caption",
-        "Take a deep breath and relax. #relaxing #asmr #dailycalm #reels"
-    )
+    payload.get("caption")
+    or "Take a deep breath and relax. #relaxing #asmr #dailycalm #reels"
 ).strip()
 
 PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
@@ -138,7 +135,7 @@ VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
 # Fail-fast by default: 0 = never silently post Edge-TTS if Chatterbox fails
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
-DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
+DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "male").strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
