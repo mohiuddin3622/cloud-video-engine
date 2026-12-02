@@ -65,29 +65,26 @@ try:
 except Exception:
     payload = {}
 
-row_id = str(payload.get("row_id", "1")).strip()
-title = str(payload.get("title", "Daily Calm")).strip()
-niche = str(payload.get("niche", "rain")).lower().strip()
+if not isinstance(payload, dict):
+    payload = {}
+
+row_id = str(payload.get("row_id") or "1").strip()
+title = str(payload.get("title") or "Daily Calm").strip()
+niche = str(payload.get("niche") or "rain").lower().strip()
 
 overlay_text = str(
-    payload.get(
-        "overlay_text",
-        "Peace comes from within.\n\nDo not seek it without."
-    )
+    payload.get("overlay_text")
+    or "Peace comes from within.\n\nDo not seek it without."
 ).strip()
 
 search_keyword = str(
-    payload.get(
-        "search_keyword",
-        "rain drops window dark night"
-    )
+    payload.get("search_keyword")
+    or "rain drops window dark night"
 ).strip()
 
 caption = str(
-    payload.get(
-        "caption",
-        "Take a deep breath and relax. #relaxing #asmr #dailycalm #reels"
-    )
+    payload.get("caption")
+    or "Take a deep breath and relax. #relaxing #asmr #dailycalm #reels"
 ).strip()
 
 PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
@@ -127,10 +124,10 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Deep, unhurried warm-baritone defaults calibrated for meditative cloning
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70 if USE_DEFAULT_VOICE else 0.60)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.35)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.32)
+# Human-like, expressive yet unhurried baritone defaults for zero-shot cloning
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70 if USE_DEFAULT_VOICE else 0.66)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.42)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.30)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 4))
@@ -138,7 +135,7 @@ VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
 # Fail-fast by default: 0 = never silently post Edge-TTS if Chatterbox fails
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
-DEFAULT_VOICE_GENDER = str(payload.get("voice_preset", "male")).strip().lower()
+DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "male").strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
@@ -183,9 +180,9 @@ FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.05)
 # 1-octave spectral match + high-frequency boost guard (prevents 4-8 kHz breath hiss boost)
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.55)
 SPECTRAL_MATCH_MAX_DB = 4.0
-SPECTRAL_MATCH_HF_MAX_BOOST_DB = 1.2
-# Gentle formant-preserving pitch calibration (per-stanza + global safety check)
-PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.55)))
+SPECTRAL_MATCH_HF_MAX_BOOST_DB = 2.0
+# Gentle formant-preserving pitch calibration (only triggers on larger drifts >= 1.2 st)
+PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.45)))
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
 # Studio Video & Audio Mix Timing
@@ -491,14 +488,14 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_baritone", room_amo
             audio = audio.mean(axis=1)
 
         if preset == "warm_baritone":
-            # Preserves 68-85 Hz chest fundamental, natural 15 dB crest dynamics, and silky dark tilt
+            # Preserves 68-85 Hz chest warmth, natural consonant air, and human dynamics
             plugins = [
                 HighpassFilter(cutoff_frequency_hz=45.0),
-                LowShelfFilter(cutoff_frequency_hz=145.0, gain_db=1.2, q=0.707),
-                PeakFilter(cutoff_frequency_hz=290.0, gain_db=-0.8, q=1.0),
-                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=-0.4, q=0.9),
-                HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=-1.0, q=0.707),
-                Compressor(threshold_db=-20.0, ratio=1.8, attack_ms=22.0, release_ms=240.0),
+                LowShelfFilter(cutoff_frequency_hz=145.0, gain_db=1.0, q=0.707),
+                PeakFilter(cutoff_frequency_hz=290.0, gain_db=-0.9, q=1.0),
+                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=0.4, q=0.9),
+                HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=0.0, q=0.707),
+                Compressor(threshold_db=-21.0, ratio=1.7, attack_ms=25.0, release_ms=240.0),
                 Gain(gain_db=1.5),
             ]
         elif preset == "calm_whisper":
@@ -980,14 +977,14 @@ def trailing_pitch_spike(wav, sr, take_f0):
 
 def align_stanza_pitch_samples(wav_np, sr, f_ref, f_take):
     """
-    Applies a clamped formant-preserving pitch alignment to an individual stanza
-    if its median F0 drifts >= 0.70 semitones from the reference voice.
-    Prevents stanza-to-stanza pitch jumps (e.g., 81 Hz -> 108 Hz).
+    Applies a clamped formant-preserving pitch alignment only when a chunk's
+    median F0 drifts >= 1.20 semitones from the reference voice (preserves raw
+    natural vocal fry and micro-inflections on normal takes).
     """
     if PITCH_MATCH_STRENGTH <= 0 or not f_ref or not f_take or f_ref <= 0 or f_take <= 0:
         return wav_np
     semitones_diff = float(12.0 * np.log2(f_ref / f_take))
-    if abs(semitones_diff) < 0.70:
+    if abs(semitones_diff) < 1.20:
         return wav_np
 
     nudge_st = float(np.clip(semitones_diff * PITCH_MATCH_STRENGTH, -1.6, 1.6))
@@ -1100,11 +1097,127 @@ def apply_gentle_pitch_match(in_wav, out_wav, f_ref, f_gen):
 def prepare_tts_text(text):
     text = strip_audio_tags(text)
     text = (
-        text.replace("…", "...")
+        text.replace("…", ", ")
+        .replace("...", ", ")
         .replace("\u2014", ", ")
         .replace("\u2013", ", ")
     )
     return re.sub(r"\s+", " ", text).strip()
+
+
+def group_phrases_for_tts(phrases, max_chars=155, max_items=3):
+    """
+    Groups short/medium stanzas into 2-3 sentence paragraphs so Chatterbox
+    generates connected human breath transitions and continuous phrasing
+    instead of restarting cold on every line.
+    """
+    if len(phrases) <= 1:
+        return [[p] for p in phrases]
+
+    groups = []
+    cur = []
+    cur_len = 0
+    for idx, p in enumerate(phrases):
+        is_last = (idx == len(phrases) - 1)
+        next_len = cur_len + (1 if cur else 0) + len(p)
+        # Keep a substantial closing line as its own reflective beat if group is already fullish
+        if cur and is_last and len(phrases) >= 4 and len(p) >= 45 and next_len > 125:
+            groups.append(cur)
+            cur = [p]
+            cur_len = len(p)
+        elif cur and (len(cur) >= max_items or next_len > max_chars):
+            groups.append(cur)
+            cur = [p]
+            cur_len = len(p)
+        else:
+            cur.append(p)
+            cur_len = next_len
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def join_chunk_phrases(sub_phrases):
+    """Ensures each sentence inside a paragraph chunk ends in sentence punctuation."""
+    parts = []
+    for p in sub_phrases:
+        p = p.strip()
+        if not p:
+            continue
+        if not re.search(r'[.!?]["\')\]]?$', p):
+            p += "."
+        parts.append(p)
+    return " ".join(parts)
+
+
+def estimate_stanza_starts_in_chunk(wav_np, sr, chunk_start_sec, sub_phrases):
+    """
+    Finds Chatterbox's natural inter-sentence breath pauses inside a multi-sentence
+    chunk so on-screen captions appear right as each sentence begins.
+    """
+    if len(sub_phrases) <= 1:
+        return [round(chunk_start_sec, 2)]
+
+    audio = np.asarray(wav_np, dtype=np.float32)
+    total_dur = len(audio) / float(sr)
+    total_chars = max(sum(len(p) for p in sub_phrases), 1)
+
+    expected = []
+    cum = 0
+    for p in sub_phrases[:-1]:
+        cum += len(p)
+        expected.append((cum / float(total_chars)) * total_dur)
+
+    gaps = []
+    try:
+        frame_n = max(1, int(0.015 * sr))
+        n_frames = len(audio) // frame_n
+        if n_frames >= 20:
+            frames = audio[:n_frames * frame_n].reshape(n_frames, frame_n)
+            rms = np.sqrt(np.mean(frames * frames, axis=1))
+            nonzero = rms[rms > 1e-5]
+            active_rms = float(np.percentile(nonzero, 85)) if len(nonzero) else 0.05
+            thresh = max(1e-4, active_rms * 0.045)
+            is_sil = rms < thresh
+            i = 0
+            while i < len(is_sil):
+                if is_sil[i]:
+                    j = i
+                    while j < len(is_sil) and is_sil[j]:
+                        j += 1
+                    g0 = (i * frame_n) / float(sr)
+                    g1 = (j * frame_n) / float(sr)
+                    if (g1 - g0) >= 0.16 and g0 > 0.25 and g1 < (total_dur - 0.25):
+                        gaps.append(g1)
+                    i = j
+                else:
+                    i += 1
+    except Exception:
+        gaps = []
+
+    starts = [round(chunk_start_sec, 2)]
+    prev_rel = 0.0
+    used = set()
+    tol = max(0.9, total_dur * 0.28)
+    for exp_t in expected:
+        best_idx = None
+        best_dist = tol
+        for g_idx, g_end in enumerate(gaps):
+            if g_idx in used or g_end <= prev_rel + 0.35:
+                continue
+            dist = abs(g_end - exp_t)
+            if dist < best_dist:
+                best_dist = dist
+                best_idx = g_idx
+        if best_idx is not None:
+            rel_t = max(prev_rel + 0.35, gaps[best_idx] - 0.02)
+            used.add(best_idx)
+        else:
+            rel_t = max(prev_rel + 0.35, min(total_dur - 0.25, exp_t))
+        prev_rel = rel_t
+        starts.append(round(chunk_start_sec + rel_t, 2))
+
+    return starts
 
 
 # ============================================================================
@@ -1122,6 +1235,8 @@ def generate_chatterbox_voiceover(text):
             "Peace comes from within.",
             "Do not seek it without."
         ]
+
+    phrase_groups = group_phrases_for_tts(phrases)
 
     if USE_DEFAULT_VOICE and VOICE_MODEL != "standard":
         raise ValueError(
@@ -1175,7 +1290,7 @@ def generate_chatterbox_voiceover(text):
                 if ref_f0:
                     print(f"Reference vocal profile: median_f0={ref_f0:.1f} Hz, pitch_var={ref_var:.3f}")
         else:
-            print("Using Chatterbox Standard built-in default voice (1 take per stanza; no reference clip).")
+            print("Using Chatterbox Standard built-in default voice (1 take per chunk; no reference clip).")
 
         if use_standard:
             gen_kwargs = dict(
@@ -1200,18 +1315,16 @@ def generate_chatterbox_voiceover(text):
 
         segments = []
         cumulative_samples = 0
-        total_phrases = len(phrases)
+        total_chunks = len(phrase_groups)
         pause_rng = random.Random(VOICE_SEED)
 
-        for i, phrase in enumerate(phrases):
-            sent_start_sec = round(
-                VO_START_DELAY + (cumulative_samples / float(sr)), 2
-            )
-            sentence_start_times.append(sent_start_sec)
+        for i, sub_phrases in enumerate(phrase_groups):
+            chunk_text = join_chunk_phrases(sub_phrases)
+            chunk_start_sec = VO_START_DELAY + (cumulative_samples / float(sr))
 
-            print(f"\nGenerating stanza {i + 1}/{total_phrases}")
-            print(f"Start: {sent_start_sec:.2f}s")
-            print(f"Text: {phrase}")
+            print(f"\nGenerating paragraph chunk {i + 1}/{total_chunks} ({len(sub_phrases)} stanza(s))")
+            print(f"Start: {chunk_start_sec:.2f}s")
+            print(f"Text: {chunk_text}")
 
             n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
             takes = []
@@ -1220,7 +1333,7 @@ def generate_chatterbox_voiceover(text):
                 if torch is not None:
                     torch.manual_seed(VOICE_SEED + i * 101 + c * 13)
 
-                wav_tensor = tts_model.generate(phrase, **gen_kwargs)
+                wav_tensor = tts_model.generate(chunk_text, **gen_kwargs)
                 wav_np = (
                     wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
                 )
@@ -1236,7 +1349,7 @@ def generate_chatterbox_voiceover(text):
                 var = pitch_variation(wav_np, sr) if n_takes > 1 else 0.0
                 tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
                 dur_take = len(wav_np) / float(sr)
-                expected_max_dur = max(3.6, len(phrase) * 0.145)
+                expected_max_dur = max(4.2, len(chunk_text) * 0.145)
                 dur_pen = 0.04 if dur_take > expected_max_dur else 0.0
                 print(
                     f"Take {c + 1}/{n_takes}: "
@@ -1276,16 +1389,19 @@ def generate_chatterbox_voiceover(text):
 
             best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
             best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
-            best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=25)
+            best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=35)
+            sentence_start_times.extend(
+                estimate_stanza_starts_in_chunk(best_wav, sr, chunk_start_sec, sub_phrases)
+            )
             segments.append(best_wav)
             cumulative_samples += len(best_wav)
 
-            if i < total_phrases - 1:
-                next_is_final = (i + 1 == total_phrases - 1)
+            if i < total_chunks - 1:
+                next_is_final = (i + 1 == total_chunks - 1)
                 pause_sec = (
                     FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
                 )
-                pause_sec *= pause_rng.uniform(0.94, 1.06)
+                pause_sec *= pause_rng.uniform(0.90, 1.10)
                 pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
                 segments.append(pause_samples)
                 cumulative_samples += len(pause_samples)
@@ -1366,7 +1482,7 @@ def generate_chatterbox_voiceover(text):
 
         is_baritone_preset = (PEDALBOARD_PRESET == "warm_baritone")
         deesser_filter = (
-            "deesser=i=0.16:m=0.35:f=0.50:s=o"
+            "deesser=i=0.10:m=0.30:f=0.50:s=o"
             if is_baritone_preset
             else "deesser=i=0.26:m=0.40:f=0.50:s=o"
         )
@@ -1435,12 +1551,11 @@ def generate_chatterbox_voiceover(text):
                 chain = [
                     "aformat=sample_rates=44100:channel_layouts=mono",
                     "highpass=f=45",
-                    "equalizer=f=145:width_type=o:w=1.2:g=1.2",
-                    "equalizer=f=290:width_type=o:w=1.0:g=-0.8",
-                    "equalizer=f=2800:width_type=o:w=1.1:g=-0.4",
-                    "treble=g=-1.0:f=8500",
+                    "equalizer=f=145:width_type=o:w=1.2:g=1.0",
+                    "equalizer=f=290:width_type=o:w=1.0:g=-0.9",
+                    "equalizer=f=2800:width_type=o:w=1.1:g=0.4",
                 ]
-                comp_filter = "acompressor=threshold=0.10:ratio=1.8:attack=22:release=240:makeup=1.18"
+                comp_filter = "acompressor=threshold=0.09:ratio=1.7:attack=25:release=240:makeup=1.18"
             else:
                 chain = [
                     "aformat=sample_rates=44100:channel_layouts=mono",
