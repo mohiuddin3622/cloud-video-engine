@@ -24,12 +24,13 @@ on:
         description: "Spotify Pedalboard vocal mastering preset"
         type: choice
         options:
+          - "natural_story"
           - "warm_baritone"
           - "calm_whisper"
           - "warm_calm"
           - "whisper_intimate"
           - "warm_broadcast"
-        default: "warm_baritone"
+        default: "natural_story"
 
 permissions:
   contents: write
@@ -40,11 +41,11 @@ jobs:
     timeout-minutes: 90
 
     # Shared across Step 11 (reference check) and Step 12 (render).
-    # Automated Google Sheets runs default to cloned voice ('chatterbox' + '0') + 'warm_baritone'.
+    # Automated Google Sheets runs default to cloned voice ('chatterbox' + '0') + 'natural_story'.
     env:
       VOICE_ENGINE: ${{ inputs.voice_engine || 'chatterbox' }}
       USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
-      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'warm_baritone' }}
+      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'natural_story' }}
       # Optional explicit path (e.g. "audio/my_voice.wav"); leave blank for auto-detection
       VOICE_REFERENCE_FILE: ""
 
@@ -171,8 +172,8 @@ jobs:
           HF_HUB_DISABLE_TELEMETRY: "1"
 
           # CHATTERBOX STANDARD (VOICE_REFERENCE_FILE inherited from job env above)
-          # Blank values inherit render_cloud.py's anti-robotic warm_baritone defaults:
-          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.44, exag 0.34, cfg 0.34, speed 1.00
+          # Blank values inherit render_cloud.py's natural_story defaults:
+          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.48, exag 0.42, cfg 0.35, speed 1.00
           #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 1.00
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
@@ -188,7 +189,7 @@ jobs:
           STANZA_PAUSE_SEC: "0.85"
           FINAL_PAUSE_SEC: "1.05"
           VOICE_ROOM: "0.0"
-          SPECTRAL_MATCH_STRENGTH: "0.55"
+          SPECTRAL_MATCH_STRENGTH: "0.35"
           PITCH_MATCH_STRENGTH: "0.45"
           PIANO_VOLUME: "0.13"
           ASMR_VOLUME: "0.015"
