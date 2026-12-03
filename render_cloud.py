@@ -129,12 +129,12 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Anti-robotic Chatterbox defaults: low temperature suppresses token jitter & metallic buzz
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.44)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.34)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.34)
+# Anti-robotic Chatterbox defaults tuned for real-human storytelling reference
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.48)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.42)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.35)
 
-# Best-of-N candidate takes per chunk (automatically 1 when USE_DEFAULT_VOICE=1)
+# Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
 VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
@@ -145,8 +145,8 @@ VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
 USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
-# Options: "warm_baritone" (default), "calm_whisper", "warm_calm", "whisper_intimate", "warm_broadcast"
-PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "warm_baritone").strip().lower()
+# Options: "natural_story" (default), "warm_baritone", "calm_whisper", "warm_calm", "whisper_intimate", "warm_broadcast"
+PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "natural_story").strip().lower()
 
 
 # ============================================================================
@@ -182,9 +182,9 @@ VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 1.00)))
 STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.85)
 FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 1.05)
 
-# 1-octave spectral match + high-frequency boost guard (prevents 4-8 kHz breath hiss boost)
-SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.55)
-SPECTRAL_MATCH_MAX_DB = 4.0
+# Gentle 1-octave spectral match + high-frequency boost guard
+SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.35)
+SPECTRAL_MATCH_MAX_DB = 3.0
 SPECTRAL_MATCH_HF_MAX_BOOST_DB = 2.0
 # Gentle formant-preserving pitch calibration (only triggers on larger drifts >= 1.2 st)
 PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.45)))
@@ -465,10 +465,10 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
     return audio
 
 
-def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_baritone", room_amount=0.0):
+def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amount=0.0):
     """
     Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz for warm, calm, clear TTS.
-    Presets: 'warm_baritone' (default), 'calm_whisper', 'warm_calm', 'whisper_intimate', 'warm_broadcast'.
+    Presets: 'natural_story' (default), 'warm_baritone', 'calm_whisper', 'warm_calm', 'whisper_intimate', 'warm_broadcast'.
     Returns True if processed cleanly, False if Pedalboard is unavailable (triggers FFmpeg fallback).
     """
     try:
@@ -492,7 +492,18 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_baritone", room_amo
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        if preset == "warm_baritone":
+        if preset == "natural_story":
+            # Transparent close-mic mastering for warm human storytelling (~110-190 Hz F0)
+            plugins = [
+                HighpassFilter(cutoff_frequency_hz=60.0),
+                LowShelfFilter(cutoff_frequency_hz=160.0, gain_db=0.8, q=0.707),
+                PeakFilter(cutoff_frequency_hz=320.0, gain_db=-0.8, q=1.0),
+                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=0.3, q=0.9),
+                HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=-0.4, q=0.707),
+                Compressor(threshold_db=-21.0, ratio=1.8, attack_ms=22.0, release_ms=220.0),
+                Gain(gain_db=1.5),
+            ]
+        elif preset == "warm_baritone":
             # Preserves 68-85 Hz chest warmth while smoothing S3Gen metallic vocoder buzz
             plugins = [
                 HighpassFilter(cutoff_frequency_hz=48.0),
@@ -1472,15 +1483,21 @@ def generate_chatterbox_voiceover(text):
             if f_gen:
                 print(f"PITCH REPORT (built-in voice): generated={f_gen:.1f} Hz")
 
+        is_natural_story = (PEDALBOARD_PRESET == "natural_story")
         is_baritone_preset = (PEDALBOARD_PRESET == "warm_baritone")
+        is_gentle_preset = (is_natural_story or is_baritone_preset)
         deesser_filter = (
-            "deesser=i=0.14:m=0.35:f=0.50:s=o"
-            if is_baritone_preset
-            else "deesser=i=0.26:m=0.40:f=0.50:s=o"
+            "deesser=i=0.12:m=0.30:f=0.50:s=o"
+            if is_natural_story
+            else (
+                "deesser=i=0.14:m=0.35:f=0.50:s=o"
+                if is_baritone_preset
+                else "deesser=i=0.26:m=0.40:f=0.50:s=o"
+            )
         )
         loudnorm_filter = (
             "loudnorm=I=-15.5:TP=-1.5:LRA=7.5"
-            if is_baritone_preset
+            if is_gentle_preset
             else "loudnorm=I=-14:TP=-1.5:LRA=6"
         )
 
@@ -1539,7 +1556,17 @@ def generate_chatterbox_voiceover(text):
                 )
         else:
             # Pure FFmpeg fallback chain (if USE_PEDALBOARD=0 or pedalboard is not installed)
-            if is_baritone_preset:
+            if is_natural_story:
+                chain = [
+                    "aformat=sample_rates=44100:channel_layouts=mono",
+                    "highpass=f=60",
+                    "equalizer=f=160:width_type=o:w=1.2:g=0.8",
+                    "equalizer=f=320:width_type=o:w=1.0:g=-0.8",
+                    "equalizer=f=2800:width_type=o:w=1.1:g=0.3",
+                    "treble=g=-0.4:f=8500",
+                ]
+                comp_filter = "acompressor=threshold=0.09:ratio=1.8:attack=22:release=220:makeup=1.18"
+            elif is_baritone_preset:
                 chain = [
                     "aformat=sample_rates=44100:channel_layouts=mono",
                     "highpass=f=48",
