@@ -5,8 +5,16 @@ on:
     types: [render_video]
   workflow_dispatch:
     inputs:
+      voice_engine:
+        description: "Voice engine (chatterbox = voice_ref clone, edge_andrew / edge_ryan = zero-buzz human neural)"
+        type: choice
+        options:
+          - "chatterbox"
+          - "edge_andrew"
+          - "edge_ryan"
+        default: "chatterbox"
       use_default_voice:
-        description: "Voice mode (0 = clone voice_ref, 1 = Chatterbox built-in voice)"
+        description: "Chatterbox mode (0 = clone voice_ref, 1 = Chatterbox built-in voice)"
         type: choice
         options:
           - "0"
@@ -32,8 +40,9 @@ jobs:
     timeout-minutes: 90
 
     # Shared across Step 11 (reference check) and Step 12 (render).
-    # Automated Google Sheets runs default to cloned voice ('0') + 'warm_baritone'.
+    # Automated Google Sheets runs default to cloned voice ('chatterbox' + '0') + 'warm_baritone'.
     env:
+      VOICE_ENGINE: ${{ inputs.voice_engine || 'chatterbox' }}
       USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
       PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'warm_baritone' }}
       # Optional explicit path (e.g. "audio/my_voice.wav"); leave blank for auto-detection
@@ -129,8 +138,8 @@ jobs:
 
       - name: Verify Uploaded Voice Reference
         run: |
-          if [ "$USE_DEFAULT_VOICE" = "1" ]; then
-            echo "USE_DEFAULT_VOICE=1 enabled: skipping voice reference file check."
+          if [ "$VOICE_ENGINE" != "chatterbox" ] || [ "$USE_DEFAULT_VOICE" = "1" ]; then
+            echo "Skipping voice reference check (VOICE_ENGINE=$VOICE_ENGINE, USE_DEFAULT_VOICE=$USE_DEFAULT_VOICE)."
             exit 0
           fi
 
@@ -162,14 +171,14 @@ jobs:
           HF_HUB_DISABLE_TELEMETRY: "1"
 
           # CHATTERBOX STANDARD (VOICE_REFERENCE_FILE inherited from job env above)
-          # Blank values inherit render_cloud.py's warm_baritone defaults:
-          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.66, exag 0.42, cfg 0.30, speed 1.00
-          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.70, exag 0.30, cfg 0.36, speed 1.00
+          # Blank values inherit render_cloud.py's anti-robotic warm_baritone defaults:
+          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.44, exag 0.34, cfg 0.34, speed 1.00
+          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 1.00
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
           VOICE_EXAGGERATION: ""
           VOICE_CFG_WEIGHT: ""
-          VOICE_CANDIDATES: "4"
+          VOICE_CANDIDATES: "5"
           VOICE_SEED: "1234"
           VOICE_REPORT: "1"
           ALLOW_VOICE_FALLBACK: "0"
