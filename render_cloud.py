@@ -119,18 +119,23 @@ def _env_int(name, default):
 # 4. VOICE GENERATION & SPOTIFY PEDALBOARD SETTINGS
 # ============================================================================
 
+# Voice engine options:
+#   "chatterbox"  = Clones voice_ref.wav via Chatterbox Standard (anti-robotic defaults)
+#   "edge_andrew" = Free Microsoft en-US-AndrewMultilingualNeural (ultra-human, zero vocoder buzz)
+#   "edge_ryan"   = Free Microsoft en-GB-RyanNeural (clean British baritone, zero vocoder buzz)
+VOICE_ENGINE = os.environ.get("VOICE_ENGINE", "chatterbox").strip().lower()
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Human-like, expressive yet unhurried baritone defaults for zero-shot cloning
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.70 if USE_DEFAULT_VOICE else 0.66)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.42)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.30)
+# Anti-robotic Chatterbox defaults: low temperature suppresses token jitter & metallic buzz
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.44)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.34)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.34)
 
-# Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
-VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 4))
+# Best-of-N candidate takes per chunk (automatically 1 when USE_DEFAULT_VOICE=1)
+VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
 VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
 # Fail-fast by default: 0 = never silently post Edge-TTS if Chatterbox fails
@@ -488,14 +493,14 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="warm_baritone", room_amo
             audio = audio.mean(axis=1)
 
         if preset == "warm_baritone":
-            # Preserves 68-85 Hz chest warmth, natural consonant air, and human dynamics
+            # Preserves 68-85 Hz chest warmth while smoothing S3Gen metallic vocoder buzz
             plugins = [
-                HighpassFilter(cutoff_frequency_hz=45.0),
-                LowShelfFilter(cutoff_frequency_hz=145.0, gain_db=1.0, q=0.707),
+                HighpassFilter(cutoff_frequency_hz=48.0),
+                LowShelfFilter(cutoff_frequency_hz=145.0, gain_db=1.2, q=0.707),
                 PeakFilter(cutoff_frequency_hz=290.0, gain_db=-0.9, q=1.0),
-                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=0.4, q=0.9),
-                HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=0.0, q=0.707),
-                Compressor(threshold_db=-21.0, ratio=1.7, attack_ms=25.0, release_ms=240.0),
+                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=-1.0, q=0.9),
+                HighShelfFilter(cutoff_frequency_hz=7500.0, gain_db=-1.6, q=0.707),
+                Compressor(threshold_db=-21.0, ratio=1.8, attack_ms=22.0, release_ms=240.0),
                 Gain(gain_db=1.5),
             ]
         elif preset == "calm_whisper":
@@ -958,6 +963,39 @@ def trim_take_edges(wav_np, sr):
     return audio[start_idx:end_idx]
 
 
+def frame_pitch_jitter(wav, sr):
+    """
+    Measures frame-to-frame F0 jitter (semitones) and sub-70 Hz gravelly buzz ratio.
+    Lower values indicate smoother, less robotic/metallic speech synthesis.
+    """
+    try:
+        import librosa
+        w = (
+            librosa.resample(wav.astype(np.float32), orig_sr=sr, target_sr=16000)
+            if sr != 16000
+            else wav.astype(np.float32)
+        )
+        f0 = librosa.yin(w, fmin=50, fmax=280, sr=16000, frame_length=2048, hop_length=256)
+        rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
+        n = min(len(f0), len(rms))
+        if n < 4:
+            return 0.0, 0.0
+        f0, rms = f0[:n], rms[:n]
+        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 275)
+        if int(ok.sum()) < 8:
+            return 0.0, 0.0
+        pair_ok = ok[:-1] & ok[1:]
+        if not np.any(pair_ok):
+            return 0.0, float((f0[ok] < 70.0).mean())
+        steps = np.abs(12.0 * np.log2(f0[1:][pair_ok] / f0[:-1][pair_ok]))
+        steps = steps[steps < 5.0]
+        mean_jitter = float(np.mean(steps)) if len(steps) else 0.0
+        sub70 = float((f0[ok] < 70.0).mean())
+        return mean_jitter, sub70
+    except Exception:
+        return 0.0, 0.0
+
+
 def trailing_pitch_spike(wav, sr, take_f0):
     """
     Detects unnatural upward sing-song/warble artifacts in the final 0.45s of a take
@@ -1105,11 +1143,10 @@ def prepare_tts_text(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def group_phrases_for_tts(phrases, max_chars=155, max_items=3):
+def group_phrases_for_tts(phrases, max_chars=95, max_items=2):
     """
-    Groups short/medium stanzas into 2-3 sentence paragraphs so Chatterbox
-    generates connected human breath transitions and continuous phrasing
-    instead of restarting cold on every line.
+    Pairs short adjacent stanzas (<= 95 chars) so fragments like 'Stay anyway.'
+    gain natural context without creating overly long chunks that slur or rush.
     """
     if len(phrases) <= 1:
         return [[p] for p in phrases]
@@ -1120,8 +1157,7 @@ def group_phrases_for_tts(phrases, max_chars=155, max_items=3):
     for idx, p in enumerate(phrases):
         is_last = (idx == len(phrases) - 1)
         next_len = cur_len + (1 if cur else 0) + len(p)
-        # Keep a substantial closing line as its own reflective beat if group is already fullish
-        if cur and is_last and len(phrases) >= 4 and len(p) >= 45 and next_len > 125:
+        if cur and is_last and len(phrases) >= 4 and len(p) >= 35 and next_len > 80:
             groups.append(cur)
             cur = [p]
             cur_len = len(p)
@@ -1224,6 +1260,57 @@ def estimate_stanza_starts_in_chunk(wav_np, sr, chunk_start_sec, sub_phrases):
 # 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR + SPOTIFY PEDALBOARD MASTERING
 # ============================================================================
 
+def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeural", rate="-10%", pitch="-6Hz"):
+    """
+    Generates crystal-clear, zero-vocoder-buzz speech via Microsoft Edge Neural voices,
+    preserving stanza pauses and exact caption timestamps.
+    """
+    import edge_tts
+
+    sr = 24000
+    segments = []
+    cumulative_samples = 0
+    sentence_start_times = []
+    pause_rng = random.Random(VOICE_SEED)
+    total_phrases = len(phrases)
+
+    for i, phrase in enumerate(phrases):
+        sent_start_sec = round(VO_START_DELAY + (cumulative_samples / float(sr)), 2)
+        sentence_start_times.append(sent_start_sec)
+        print(f"\nGenerating Edge-TTS stanza {i + 1}/{total_phrases} ({voice_name})")
+        print(f"Start: {sent_start_sec:.2f}s | Text: {phrase}")
+
+        tmp_mp3 = f"_edge_stanza_{i}.mp3"
+        tmp_wav = f"_edge_stanza_{i}.wav"
+        communicate = edge_tts.Communicate(phrase, voice=voice_name, rate=rate, pitch=pitch)
+        asyncio.run(communicate.save(tmp_mp3))
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", tmp_mp3, "-ar", str(sr), "-ac", "1", "-c:a", "pcm_f32le", tmp_wav],
+            check=True,
+            capture_output=True
+        )
+        wav_np, _ = sf.read(tmp_wav, dtype="float32")
+        if wav_np.ndim > 1:
+            wav_np = wav_np.mean(axis=1)
+        wav_np = trim_take_edges(wav_np, sr)
+        wav_np = adjust_speed(wav_np, sr, VOICE_SPEED)
+        wav_np = apply_edge_fade(wav_np, sr=sr, fade_ms=25)
+        segments.append(wav_np)
+        cumulative_samples += len(wav_np)
+
+        if i < total_phrases - 1:
+            next_is_final = (i + 1 == total_phrases - 1)
+            pause_sec = FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
+            pause_sec *= pause_rng.uniform(0.92, 1.08)
+            pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
+            segments.append(pause_samples)
+            cumulative_samples += len(pause_samples)
+
+    segments.append(np.zeros(int(sr * 0.50), dtype=np.float32))
+    sf.write("voice_raw.wav", np.concatenate(segments), sr)
+    return sentence_start_times
+
+
 def generate_chatterbox_voiceover(text):
     ensure_assets()
     raw_stanzas = split_stanzas(text)
@@ -1244,181 +1331,202 @@ def generate_chatterbox_voiceover(text):
             "(Chatterbox Turbo has no built-in default voice)."
         )
 
-    cond_clip, analysis_clip = prepare_reference_voice_clip()
     sentence_start_times = []
     raw_generated = False
     similarities = []
     ref_f0 = None
     ref_var = None
+    cond_clip = None
+    analysis_clip = None
+
+    if VOICE_ENGINE in ("edge_andrew", "edge_ryan"):
+        voice_name = (
+            "en-US-AndrewMultilingualNeural"
+            if VOICE_ENGINE == "edge_andrew"
+            else "en-GB-RyanNeural"
+        )
+        pitch_arg = "-6Hz" if VOICE_ENGINE == "edge_andrew" else "-8Hz"
+        sentence_start_times = generate_edge_tts_voiceover(
+            phrases, voice_name=voice_name, rate="-10%", pitch=pitch_arg
+        )
+        raw_generated = (
+            os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000
+        )
+    else:
+        cond_clip, analysis_clip = prepare_reference_voice_clip()
 
     try:
-        if VOICE_MODEL not in ("standard", "turbo"):
+        if raw_generated:
+            pass
+        elif VOICE_MODEL not in ("standard", "turbo"):
             raise ValueError("VOICE_MODEL must be standard or turbo.")
 
-        use_standard = (VOICE_MODEL == "standard")
+        if not raw_generated:
+            use_standard = (VOICE_MODEL == "standard")
 
-        if use_standard:
-            from chatterbox.tts import ChatterboxTTS
-            print("Loading Chatterbox Standard on CPU...")
-            tts_model = ChatterboxTTS.from_pretrained(device="cpu")
-        else:
-            from chatterbox.tts_turbo import ChatterboxTurboTTS
-            print("Loading Chatterbox Turbo on CPU...")
-            tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
-
-        sr = int(getattr(tts_model, "sr", 24000))
-        ref_emb = None
-
-        if cond_clip and os.path.exists(cond_clip):
-            print("Preparing reference speaker conditionals...")
             if use_standard:
-                tts_model.prepare_conditionals(
-                    cond_clip, exaggeration=VOICE_EXAGGERATION
+                from chatterbox.tts import ChatterboxTTS
+                print("Loading Chatterbox Standard on CPU...")
+                tts_model = ChatterboxTTS.from_pretrained(device="cpu")
+            else:
+                from chatterbox.tts_turbo import ChatterboxTurboTTS
+                print("Loading Chatterbox Turbo on CPU...")
+                tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
+
+            sr = int(getattr(tts_model, "sr", 24000))
+            ref_emb = None
+
+            if cond_clip and os.path.exists(cond_clip):
+                print("Preparing reference speaker conditionals...")
+                if use_standard:
+                    tts_model.prepare_conditionals(
+                        cond_clip, exaggeration=VOICE_EXAGGERATION
+                    )
+                else:
+                    try:
+                        tts_model.prepare_conditionals(cond_clip, norm_loudness=True)
+                    except RuntimeError:
+                        tts_model.prepare_conditionals(cond_clip, norm_loudness=False)
+                ref_emb = load_reference_embedding(tts_model, cond_clip)
+                if analysis_clip and os.path.exists(analysis_clip):
+                    ref_audio, ref_sr = sf.read(analysis_clip, dtype="float32")
+                    if ref_audio.ndim > 1:
+                        ref_audio = ref_audio.mean(axis=1)
+                    ref_f0 = median_pitch_hz(analysis_clip)
+                    ref_var = pitch_variation(ref_audio, ref_sr)
+                    if ref_f0:
+                        print(f"Reference vocal profile: median_f0={ref_f0:.1f} Hz, pitch_var={ref_var:.3f}")
+            else:
+                print("Using Chatterbox Standard built-in default voice (1 take per chunk; no reference clip).")
+
+            if use_standard:
+                gen_kwargs = dict(
+                    temperature=VOICE_TEMPERATURE,
+                    repetition_penalty=1.20,
+                    min_p=0.05,
+                    top_p=1.0,
+                    exaggeration=VOICE_EXAGGERATION,
+                    cfg_weight=VOICE_CFG_WEIGHT
                 )
             else:
-                try:
-                    tts_model.prepare_conditionals(cond_clip, norm_loudness=True)
-                except RuntimeError:
-                    tts_model.prepare_conditionals(cond_clip, norm_loudness=False)
-            ref_emb = load_reference_embedding(tts_model, cond_clip)
-            if analysis_clip and os.path.exists(analysis_clip):
-                ref_audio, ref_sr = sf.read(analysis_clip, dtype="float32")
-                if ref_audio.ndim > 1:
-                    ref_audio = ref_audio.mean(axis=1)
-                ref_f0 = median_pitch_hz(analysis_clip)
-                ref_var = pitch_variation(ref_audio, ref_sr)
-                if ref_f0:
-                    print(f"Reference vocal profile: median_f0={ref_f0:.1f} Hz, pitch_var={ref_var:.3f}")
-        else:
-            print("Using Chatterbox Standard built-in default voice (1 take per chunk; no reference clip).")
-
-        if use_standard:
-            gen_kwargs = dict(
-                temperature=VOICE_TEMPERATURE,
-                repetition_penalty=1.20,
-                min_p=0.05,
-                top_p=1.0,
-                exaggeration=VOICE_EXAGGERATION,
-                cfg_weight=VOICE_CFG_WEIGHT
-            )
-        else:
-            gen_kwargs = dict(
-                temperature=VOICE_TEMPERATURE,
-                repetition_penalty=1.18,
-                top_p=0.95
-            )
-
-        try:
-            import torch
-        except Exception:
-            torch = None
-
-        segments = []
-        cumulative_samples = 0
-        total_chunks = len(phrase_groups)
-        pause_rng = random.Random(VOICE_SEED)
-
-        for i, sub_phrases in enumerate(phrase_groups):
-            chunk_text = join_chunk_phrases(sub_phrases)
-            chunk_start_sec = VO_START_DELAY + (cumulative_samples / float(sr))
-
-            print(f"\nGenerating paragraph chunk {i + 1}/{total_chunks} ({len(sub_phrases)} stanza(s))")
-            print(f"Start: {chunk_start_sec:.2f}s")
-            print(f"Text: {chunk_text}")
-
-            n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
-            takes = []
-
-            for c in range(n_takes):
-                if torch is not None:
-                    torch.manual_seed(VOICE_SEED + i * 101 + c * 13)
-
-                wav_tensor = tts_model.generate(chunk_text, **gen_kwargs)
-                wav_np = (
-                    wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
+                gen_kwargs = dict(
+                    temperature=VOICE_TEMPERATURE,
+                    repetition_penalty=1.18,
+                    top_p=0.95
                 )
-                if wav_np.ndim > 1:
-                    wav_np = wav_np.mean(axis=0)
 
-                if len(wav_np) < int(sr * 0.25):
-                    raise RuntimeError("Generated speech segment is unexpectedly short.")
+            try:
+                import torch
+            except Exception:
+                torch = None
 
-                wav_np = trim_take_edges(wav_np, sr)
-                score = voice_similarity(tts_model, ref_emb, wav_np, sr)
-                f0_take = median_pitch_hz_array(wav_np, sr)
-                var = pitch_variation(wav_np, sr) if n_takes > 1 else 0.0
-                tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
-                dur_take = len(wav_np) / float(sr)
-                expected_max_dur = max(4.2, len(chunk_text) * 0.145)
-                dur_pen = 0.04 if dur_take > expected_max_dur else 0.0
-                print(
-                    f"Take {c + 1}/{n_takes}: "
-                    f"similarity={score if score is None else round(score, 4)}, "
-                    f"f0={f0_take if f0_take is None else round(f0_take, 1)} Hz, "
-                    f"pitch variation={var:.3f}, dur={dur_take:.2f}s"
-                    f"{' [tail-spike]' if tail_pen > 0 else ''}"
-                    f"{' [long-dur]' if dur_pen > 0 else ''}"
+            segments = []
+            cumulative_samples = 0
+            total_chunks = len(phrase_groups)
+            pause_rng = random.Random(VOICE_SEED)
+
+            for i, sub_phrases in enumerate(phrase_groups):
+                chunk_text = join_chunk_phrases(sub_phrases)
+                chunk_start_sec = VO_START_DELAY + (cumulative_samples / float(sr))
+
+                print(f"\nGenerating chunk {i + 1}/{total_chunks} ({len(sub_phrases)} stanza(s))")
+                print(f"Start: {chunk_start_sec:.2f}s")
+                print(f"Text: {chunk_text}")
+
+                n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
+                takes = []
+
+                for c in range(n_takes):
+                    if torch is not None:
+                        torch.manual_seed(VOICE_SEED + i * 101 + c * 13)
+
+                    wav_tensor = tts_model.generate(chunk_text, **gen_kwargs)
+                    wav_np = (
+                        wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
+                    )
+                    if wav_np.ndim > 1:
+                        wav_np = wav_np.mean(axis=0)
+
+                    if len(wav_np) < int(sr * 0.25):
+                        raise RuntimeError("Generated speech segment is unexpectedly short.")
+
+                    wav_np = trim_take_edges(wav_np, sr)
+                    score = voice_similarity(tts_model, ref_emb, wav_np, sr)
+                    f0_take = median_pitch_hz_array(wav_np, sr)
+                    var = pitch_variation(wav_np, sr) if n_takes > 1 else 0.0
+                    jitter, sub70 = frame_pitch_jitter(wav_np, sr) if n_takes > 1 else (0.0, 0.0)
+                    tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
+                    dur_take = len(wav_np) / float(sr)
+                    expected_max_dur = max(4.2, len(chunk_text) * 0.145)
+                    dur_pen = 0.04 if dur_take > expected_max_dur else 0.0
+                    print(
+                        f"Take {c + 1}/{n_takes}: "
+                        f"similarity={score if score is None else round(score, 4)}, "
+                        f"f0={f0_take if f0_take is None else round(f0_take, 1)} Hz, "
+                        f"jitter={jitter:.2f}st, <70Hz={sub70*100:.0f}%, dur={dur_take:.2f}s"
+                        f"{' [tail-spike]' if tail_pen > 0 else ''}"
+                        f"{' [long-dur]' if dur_pen > 0 else ''}"
+                    )
+                    takes.append((wav_np, score, var, f0_take, tail_pen + dur_pen, jitter, sub70))
+
+                scored = [t for t in takes if t[1] is not None]
+                if scored:
+                    top = max(t[1] for t in scored)
+                    close = [t for t in scored if t[1] >= top - 0.030]
+
+                    def _take_rank(t):
+                        _, sim, var_t, f0_t, glitch_pen, jit_t, sub70_t = t
+                        rank = sim - glitch_pen
+                        rank -= 0.08 * max(0.0, jit_t - 0.55)
+                        rank -= 0.10 * max(0.0, sub70_t - 0.08)
+                        if ref_f0 and f0_t and f0_t > 0:
+                            rank -= 0.09 * abs(np.log2(f0_t / ref_f0))
+                        if ref_var and ref_var > 0 and var_t > 0:
+                            rank -= 0.025 * abs(var_t - ref_var)
+                        return rank
+
+                    best_wav, best_score, best_var, best_f0, _, best_jit, _ = max(close, key=_take_rank)
+                    similarities.append(best_score)
+                    print(
+                        f"Selected take: similarity={best_score:.4f}, "
+                        f"f0={best_f0 if best_f0 is None else round(best_f0, 1)} Hz, "
+                        f"jitter={best_jit:.2f}st"
+                    )
+                else:
+                    best_wav, _, _, best_f0, _, _, _ = takes[0]
+
+                best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
+                best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
+                best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=30)
+                sentence_start_times.extend(
+                    estimate_stanza_starts_in_chunk(best_wav, sr, chunk_start_sec, sub_phrases)
                 )
-                takes.append((wav_np, score, var, f0_take, tail_pen + dur_pen))
+                segments.append(best_wav)
+                cumulative_samples += len(best_wav)
 
-            scored = [t for t in takes if t[1] is not None]
-            if scored:
-                top = max(t[1] for t in scored)
-                close = [t for t in scored if t[1] >= top - 0.030]
+                if i < total_chunks - 1:
+                    next_is_final = (i + 1 == total_chunks - 1)
+                    pause_sec = (
+                        FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
+                    )
+                    pause_sec *= pause_rng.uniform(0.90, 1.10)
+                    pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
+                    segments.append(pause_samples)
+                    cumulative_samples += len(pause_samples)
 
-                def _take_rank(t):
-                    _, sim, var_t, f0_t, glitch_pen = t
-                    rank = sim - glitch_pen
-                    if ref_f0 and f0_t and f0_t > 0:
-                        rank -= 0.09 * abs(np.log2(f0_t / ref_f0))
-                    if ref_var and ref_var > 0 and var_t > 0:
-                        rank -= 0.03 * abs(var_t - ref_var)
-                        if var_t > ref_var * 1.35:
-                            rank -= 0.025
-                    return rank
+            segments.append(np.zeros(int(sr * 0.50), dtype=np.float32))
+            sf.write("voice_raw.wav", np.concatenate(segments), sr)
 
-                best_wav, best_score, best_var, best_f0, _ = max(close, key=_take_rank)
-                similarities.append(best_score)
-                print(
-                    f"Selected take: similarity={best_score:.4f}, "
-                    f"f0={best_f0 if best_f0 is None else round(best_f0, 1)} Hz, "
-                    f"pitch variation={best_var:.3f}"
-                )
-            else:
-                best_wav, _, _, best_f0, _ = takes[0]
-
-            best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
-            best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
-            best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=35)
-            sentence_start_times.extend(
-                estimate_stanza_starts_in_chunk(best_wav, sr, chunk_start_sec, sub_phrases)
-            )
-            segments.append(best_wav)
-            cumulative_samples += len(best_wav)
-
-            if i < total_chunks - 1:
-                next_is_final = (i + 1 == total_chunks - 1)
-                pause_sec = (
-                    FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
-                )
-                pause_sec *= pause_rng.uniform(0.90, 1.10)
-                pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
-                segments.append(pause_samples)
-                cumulative_samples += len(pause_samples)
-
-        segments.append(np.zeros(int(sr * 0.50), dtype=np.float32))
-        sf.write("voice_raw.wav", np.concatenate(segments), sr)
-
-        if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
-            print("\nChatterbox voice generation completed.")
-            raw_generated = True
-            if VOICE_REPORT and similarities:
-                print(
-                    "VOICE MATCH REPORT: "
-                    f"mean similarity={np.mean(similarities):.4f}; "
-                    f"minimum similarity={np.min(similarities):.4f}; "
-                    f"total takes selected={len(similarities)}"
-                )
+            if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
+                print("\nChatterbox voice generation completed.")
+                raw_generated = True
+                if VOICE_REPORT and similarities:
+                    print(
+                        "VOICE MATCH REPORT: "
+                        f"mean similarity={np.mean(similarities):.4f}; "
+                        f"minimum similarity={np.min(similarities):.4f}; "
+                        f"total takes selected={len(similarities)}"
+                    )
 
     except Exception as e:
         if not ALLOW_VOICE_FALLBACK:
@@ -1482,7 +1590,7 @@ def generate_chatterbox_voiceover(text):
 
         is_baritone_preset = (PEDALBOARD_PRESET == "warm_baritone")
         deesser_filter = (
-            "deesser=i=0.10:m=0.30:f=0.50:s=o"
+            "deesser=i=0.14:m=0.35:f=0.50:s=o"
             if is_baritone_preset
             else "deesser=i=0.26:m=0.40:f=0.50:s=o"
         )
@@ -1550,12 +1658,13 @@ def generate_chatterbox_voiceover(text):
             if is_baritone_preset:
                 chain = [
                     "aformat=sample_rates=44100:channel_layouts=mono",
-                    "highpass=f=45",
-                    "equalizer=f=145:width_type=o:w=1.2:g=1.0",
+                    "highpass=f=48",
+                    "equalizer=f=145:width_type=o:w=1.2:g=1.2",
                     "equalizer=f=290:width_type=o:w=1.0:g=-0.9",
-                    "equalizer=f=2800:width_type=o:w=1.1:g=0.4",
+                    "equalizer=f=2800:width_type=o:w=1.1:g=-1.0",
+                    "treble=g=-1.6:f=7500",
                 ]
-                comp_filter = "acompressor=threshold=0.09:ratio=1.7:attack=25:release=240:makeup=1.18"
+                comp_filter = "acompressor=threshold=0.09:ratio=1.8:attack=22:release=240:makeup=1.18"
             else:
                 chain = [
                     "aformat=sample_rates=44100:channel_layouts=mono",
