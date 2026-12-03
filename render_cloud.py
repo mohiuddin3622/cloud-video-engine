@@ -1143,119 +1143,6 @@ def prepare_tts_text(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-def group_phrases_for_tts(phrases, max_chars=95, max_items=2):
-    """
-    Pairs short adjacent stanzas (<= 95 chars) so fragments like 'Stay anyway.'
-    gain natural context without creating overly long chunks that slur or rush.
-    """
-    if len(phrases) <= 1:
-        return [[p] for p in phrases]
-
-    groups = []
-    cur = []
-    cur_len = 0
-    for idx, p in enumerate(phrases):
-        is_last = (idx == len(phrases) - 1)
-        next_len = cur_len + (1 if cur else 0) + len(p)
-        if cur and is_last and len(phrases) >= 4 and len(p) >= 35 and next_len > 80:
-            groups.append(cur)
-            cur = [p]
-            cur_len = len(p)
-        elif cur and (len(cur) >= max_items or next_len > max_chars):
-            groups.append(cur)
-            cur = [p]
-            cur_len = len(p)
-        else:
-            cur.append(p)
-            cur_len = next_len
-    if cur:
-        groups.append(cur)
-    return groups
-
-
-def join_chunk_phrases(sub_phrases):
-    """Ensures each sentence inside a paragraph chunk ends in sentence punctuation."""
-    parts = []
-    for p in sub_phrases:
-        p = p.strip()
-        if not p:
-            continue
-        if not re.search(r'[.!?]["\')\]]?$', p):
-            p += "."
-        parts.append(p)
-    return " ".join(parts)
-
-
-def estimate_stanza_starts_in_chunk(wav_np, sr, chunk_start_sec, sub_phrases):
-    """
-    Finds Chatterbox's natural inter-sentence breath pauses inside a multi-sentence
-    chunk so on-screen captions appear right as each sentence begins.
-    """
-    if len(sub_phrases) <= 1:
-        return [round(chunk_start_sec, 2)]
-
-    audio = np.asarray(wav_np, dtype=np.float32)
-    total_dur = len(audio) / float(sr)
-    total_chars = max(sum(len(p) for p in sub_phrases), 1)
-
-    expected = []
-    cum = 0
-    for p in sub_phrases[:-1]:
-        cum += len(p)
-        expected.append((cum / float(total_chars)) * total_dur)
-
-    gaps = []
-    try:
-        frame_n = max(1, int(0.015 * sr))
-        n_frames = len(audio) // frame_n
-        if n_frames >= 20:
-            frames = audio[:n_frames * frame_n].reshape(n_frames, frame_n)
-            rms = np.sqrt(np.mean(frames * frames, axis=1))
-            nonzero = rms[rms > 1e-5]
-            active_rms = float(np.percentile(nonzero, 85)) if len(nonzero) else 0.05
-            thresh = max(1e-4, active_rms * 0.045)
-            is_sil = rms < thresh
-            i = 0
-            while i < len(is_sil):
-                if is_sil[i]:
-                    j = i
-                    while j < len(is_sil) and is_sil[j]:
-                        j += 1
-                    g0 = (i * frame_n) / float(sr)
-                    g1 = (j * frame_n) / float(sr)
-                    if (g1 - g0) >= 0.16 and g0 > 0.25 and g1 < (total_dur - 0.25):
-                        gaps.append(g1)
-                    i = j
-                else:
-                    i += 1
-    except Exception:
-        gaps = []
-
-    starts = [round(chunk_start_sec, 2)]
-    prev_rel = 0.0
-    used = set()
-    tol = max(0.9, total_dur * 0.28)
-    for exp_t in expected:
-        best_idx = None
-        best_dist = tol
-        for g_idx, g_end in enumerate(gaps):
-            if g_idx in used or g_end <= prev_rel + 0.35:
-                continue
-            dist = abs(g_end - exp_t)
-            if dist < best_dist:
-                best_dist = dist
-                best_idx = g_idx
-        if best_idx is not None:
-            rel_t = max(prev_rel + 0.35, gaps[best_idx] - 0.02)
-            used.add(best_idx)
-        else:
-            rel_t = max(prev_rel + 0.35, min(total_dur - 0.25, exp_t))
-        prev_rel = rel_t
-        starts.append(round(chunk_start_sec + rel_t, 2))
-
-    return starts
-
-
 # ============================================================================
 # 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR + SPOTIFY PEDALBOARD MASTERING
 # ============================================================================
@@ -1322,8 +1209,6 @@ def generate_chatterbox_voiceover(text):
             "Peace comes from within.",
             "Do not seek it without."
         ]
-
-    phrase_groups = group_phrases_for_tts(phrases)
 
     if USE_DEFAULT_VOICE and VOICE_MODEL != "standard":
         raise ValueError(
@@ -1397,7 +1282,7 @@ def generate_chatterbox_voiceover(text):
                     if ref_f0:
                         print(f"Reference vocal profile: median_f0={ref_f0:.1f} Hz, pitch_var={ref_var:.3f}")
             else:
-                print("Using Chatterbox Standard built-in default voice (1 take per chunk; no reference clip).")
+                print("Using Chatterbox Standard built-in default voice (1 take per stanza; no reference clip).")
 
             if use_standard:
                 gen_kwargs = dict(
@@ -1422,16 +1307,18 @@ def generate_chatterbox_voiceover(text):
 
             segments = []
             cumulative_samples = 0
-            total_chunks = len(phrase_groups)
+            total_phrases = len(phrases)
             pause_rng = random.Random(VOICE_SEED)
 
-            for i, sub_phrases in enumerate(phrase_groups):
-                chunk_text = join_chunk_phrases(sub_phrases)
-                chunk_start_sec = VO_START_DELAY + (cumulative_samples / float(sr))
+            for i, phrase in enumerate(phrases):
+                sent_start_sec = round(
+                    VO_START_DELAY + (cumulative_samples / float(sr)), 2
+                )
+                sentence_start_times.append(sent_start_sec)
 
-                print(f"\nGenerating chunk {i + 1}/{total_chunks} ({len(sub_phrases)} stanza(s))")
-                print(f"Start: {chunk_start_sec:.2f}s")
-                print(f"Text: {chunk_text}")
+                print(f"\nGenerating stanza {i + 1}/{total_phrases}")
+                print(f"Start: {sent_start_sec:.2f}s")
+                print(f"Text: {phrase}")
 
                 n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
                 takes = []
@@ -1440,7 +1327,7 @@ def generate_chatterbox_voiceover(text):
                     if torch is not None:
                         torch.manual_seed(VOICE_SEED + i * 101 + c * 13)
 
-                    wav_tensor = tts_model.generate(chunk_text, **gen_kwargs)
+                    wav_tensor = tts_model.generate(phrase, **gen_kwargs)
                     wav_np = (
                         wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
                     )
@@ -1457,7 +1344,7 @@ def generate_chatterbox_voiceover(text):
                     jitter, sub70 = frame_pitch_jitter(wav_np, sr) if n_takes > 1 else (0.0, 0.0)
                     tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
                     dur_take = len(wav_np) / float(sr)
-                    expected_max_dur = max(4.2, len(chunk_text) * 0.145)
+                    expected_max_dur = max(3.6, len(phrase) * 0.145)
                     dur_pen = 0.04 if dur_take > expected_max_dur else 0.0
                     print(
                         f"Take {c + 1}/{n_takes}: "
@@ -1497,19 +1384,16 @@ def generate_chatterbox_voiceover(text):
 
                 best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
                 best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
-                best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=30)
-                sentence_start_times.extend(
-                    estimate_stanza_starts_in_chunk(best_wav, sr, chunk_start_sec, sub_phrases)
-                )
+                best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=25)
                 segments.append(best_wav)
                 cumulative_samples += len(best_wav)
 
-                if i < total_chunks - 1:
-                    next_is_final = (i + 1 == total_chunks - 1)
+                if i < total_phrases - 1:
+                    next_is_final = (i + 1 == total_phrases - 1)
                     pause_sec = (
                         FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
                     )
-                    pause_sec *= pause_rng.uniform(0.90, 1.10)
+                    pause_sec *= pause_rng.uniform(0.94, 1.06)
                     pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
                     segments.append(pause_samples)
                     cumulative_samples += len(pause_samples)
