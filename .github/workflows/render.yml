@@ -173,7 +173,7 @@ jobs:
 
           # CHATTERBOX STANDARD (VOICE_REFERENCE_FILE inherited from job env above)
           # Blank values inherit render_cloud.py's natural_story defaults:
-          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.48, exag 0.42, cfg 0.35, speed 1.00
+          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.46, exag 0.38, cfg 0.34, speed 1.00
           #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 1.00
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
