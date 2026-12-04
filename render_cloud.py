@@ -129,10 +129,10 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
-# Anti-robotic Chatterbox defaults tuned for real-human storytelling reference
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.48)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.42)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.35)
+# Anti-robotic Chatterbox defaults tuned for soft, calm natural-human storytelling
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.46)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.38)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.34)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
@@ -140,7 +140,7 @@ VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
 # Fail-fast by default: 0 = never silently post Edge-TTS if Chatterbox fails
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
-DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "male").strip().lower()
+DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "female").strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
@@ -157,16 +157,16 @@ VOICE_REFERENCE_FILE = os.environ.get("VOICE_REFERENCE_FILE", "").strip()
 
 # Explicit/clean reference names take priority over legacy sample filenames
 REFERENCE_CANDIDATES = [
-    "voice_ref_clean.wav",
-    "voice_ref_clean.mp3",
     "voice_ref.wav",
     "voice_ref.mp3",
     "voice_ref.m4a",
+    "voice_ref_clean.wav",
+    "voice_ref_clean.mp3",
     "ref.wav",
     "ref.mp3",
-    "audio/voice_ref_clean.wav",
     "audio/voice_ref.wav",
     "audio/voice_ref.mp3",
+    "audio/voice_ref_clean.wav",
     "Consider_this_profound_idea_We_Marcus｜Classic_Reader.mp3",
     "Consider_this_profound_idea_We_Marcus|Classic_Reader.mp3",
     "voice_ref - Copy (3).mp3",
@@ -493,13 +493,13 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amo
             audio = audio.mean(axis=1)
 
         if preset == "natural_story":
-            # Transparent close-mic mastering for warm human storytelling (~110-190 Hz F0)
+            # Transparent close-mic mastering for warm human storytelling (male & female)
             plugins = [
-                HighpassFilter(cutoff_frequency_hz=60.0),
-                LowShelfFilter(cutoff_frequency_hz=160.0, gain_db=0.8, q=0.707),
-                PeakFilter(cutoff_frequency_hz=320.0, gain_db=-0.8, q=1.0),
+                HighpassFilter(cutoff_frequency_hz=70.0),
+                LowShelfFilter(cutoff_frequency_hz=165.0, gain_db=0.6, q=0.707),
+                PeakFilter(cutoff_frequency_hz=300.0, gain_db=-0.9, q=1.0),
                 PeakFilter(cutoff_frequency_hz=2800.0, gain_db=0.3, q=0.9),
-                HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=-0.4, q=0.707),
+                HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=-0.5, q=0.707),
                 Compressor(threshold_db=-21.0, ratio=1.8, attack_ms=22.0, release_ms=220.0),
                 Gain(gain_db=1.5),
             ]
@@ -904,7 +904,7 @@ def median_pitch_hz(path):
 
 
 def median_pitch_hz_array(wav, sr):
-    """Fast in-memory median F0 estimator covering deep baritone voices (50-300 Hz)."""
+    """Fast in-memory median F0 estimator covering baritone through expressive female F0 (50-350 Hz)."""
     try:
         import librosa
         w = (
@@ -912,20 +912,20 @@ def median_pitch_hz_array(wav, sr):
             if sr != 16000
             else wav.astype(np.float32)
         )
-        f0 = librosa.yin(w, fmin=50, fmax=300, sr=16000, frame_length=2048, hop_length=256)
+        f0 = librosa.yin(w, fmin=50, fmax=350, sr=16000, frame_length=2048, hop_length=256)
         rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
         n = min(len(f0), len(rms))
         if not n:
             return None
         f0, rms = f0[:n], rms[:n]
-        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 290)
+        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 340)
         return float(np.median(f0[ok])) if int(ok.sum()) >= 8 else None
     except Exception:
         return None
 
 
 def pitch_variation(wav, sr):
-    """Secondary pitch-contour spread estimator (supports down to 50 Hz baritone F0)."""
+    """Secondary pitch-contour spread estimator (supports 50-350 Hz F0)."""
     try:
         import librosa
         w = (
@@ -935,13 +935,13 @@ def pitch_variation(wav, sr):
             if sr != 16000
             else wav.astype(np.float32)
         )
-        f0 = librosa.yin(w, fmin=50, fmax=300, sr=16000, frame_length=2048, hop_length=256)
+        f0 = librosa.yin(w, fmin=50, fmax=350, sr=16000, frame_length=2048, hop_length=256)
         rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
         n = min(len(f0), len(rms))
         f0, rms = f0[:n], rms[:n]
         if not n:
             return 0.0
-        ok = (rms > 0.1 * rms.max()) & (f0 > 52) & (f0 < 290)
+        ok = (rms > 0.1 * rms.max()) & (f0 > 52) & (f0 < 340)
         if int(ok.sum()) < 15:
             return 0.0
         lf = np.log(f0[ok])
@@ -986,13 +986,13 @@ def frame_pitch_jitter(wav, sr):
             if sr != 16000
             else wav.astype(np.float32)
         )
-        f0 = librosa.yin(w, fmin=50, fmax=280, sr=16000, frame_length=2048, hop_length=256)
+        f0 = librosa.yin(w, fmin=50, fmax=350, sr=16000, frame_length=2048, hop_length=256)
         rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
         n = min(len(f0), len(rms))
         if n < 4:
             return 0.0, 0.0
         f0, rms = f0[:n], rms[:n]
-        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 275)
+        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 340)
         if int(ok.sum()) < 8:
             return 0.0, 0.0
         pair_ok = ok[:-1] & ok[1:]
@@ -1559,11 +1559,11 @@ def generate_chatterbox_voiceover(text):
             if is_natural_story:
                 chain = [
                     "aformat=sample_rates=44100:channel_layouts=mono",
-                    "highpass=f=60",
-                    "equalizer=f=160:width_type=o:w=1.2:g=0.8",
-                    "equalizer=f=320:width_type=o:w=1.0:g=-0.8",
+                    "highpass=f=70",
+                    "equalizer=f=165:width_type=o:w=1.2:g=0.6",
+                    "equalizer=f=300:width_type=o:w=1.0:g=-0.9",
                     "equalizer=f=2800:width_type=o:w=1.1:g=0.3",
-                    "treble=g=-0.4:f=8500",
+                    "treble=g=-0.5:f=8500",
                 ]
                 comp_filter = "acompressor=threshold=0.09:ratio=1.8:attack=22:release=220:makeup=1.18"
             elif is_baritone_preset:
