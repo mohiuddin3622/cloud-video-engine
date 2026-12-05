@@ -211,7 +211,7 @@ VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
 EXTRA_TAIL_SECONDS = 2.8      # Ambient chord tail after voiceover ends
 AUDIO_FADE_DURATION = 1.50    # Smooth 1.50s audio fade-out
 VIDEO_FADE_DURATION = 0.35    # 0.35s visual micro-dissolve for seamless Reels loop
-PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.13)))
+PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.17)))
 ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.015)))
 
 
@@ -2045,7 +2045,7 @@ def fetch_asmr_audio(matched_key, target_duration):
 def fetch_relaxing_piano(target_duration):
     for filename in ["piano.mp3", "bgm.mp3", "audio/piano.mp3", "audio/default.mp3"]:
         if os.path.exists(filename) and os.path.getsize(filename) > 10_000:
-            print(f"Using custom piano: {filename}")
+            print(f"Using custom piano override: {filename}")
             return filename
 
     excluded = {
@@ -2056,26 +2056,55 @@ def fetch_relaxing_piano(target_duration):
     if VOICE_REFERENCE_FILE:
         excluded.add(os.path.basename(VOICE_REFERENCE_FILE).lower())
 
-    custom_tracks = [
-        f for f in (
-            glob.glob("*.mp3") + glob.glob("music/*.mp3") + glob.glob("audio/*.mp3")
-        )
+    music_exts = (".mp3", ".wav", ".m4a")
+    music_folder_tracks = []
+    for folder in ("music", "audio"):
+        if os.path.isdir(folder):
+            for fname in sorted(os.listdir(folder), key=str.lower):
+                low = fname.lower()
+                if (
+                    low.endswith(music_exts)
+                    and low not in excluded
+                    and "voice_ref" not in low
+                    and "classic_reader" not in low
+                ):
+                    p = os.path.join(folder, fname).replace("\\", "/")
+                    if os.path.getsize(p) > 15_000 and get_duration(p) >= 12.0:
+                        music_folder_tracks.append(p)
+
+    root_tracks = [
+        f for f in sorted(glob.glob("*.mp3"), key=str.lower)
         if os.path.basename(f).lower() not in excluded
         and "voice_ref" not in os.path.basename(f).lower()
         and "classic_reader" not in os.path.basename(f).lower()
-        and os.path.getsize(f) > 10_000
+        and os.path.getsize(f) > 15_000
     ]
+    custom_tracks = music_folder_tracks or root_tracks
     if custom_tracks:
-        chosen_custom = random.choice(custom_tracks)
-        print(f"Using uploaded music: {chosen_custom}")
+        r_num = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+        if r_num.isdigit() and int(r_num) >= 1:
+            seq = int(r_num)
+        elif str(payload.get("row_id") or "").strip().isdigit():
+            seq = max(1, int(str(payload.get("row_id")).strip()))
+        else:
+            seq = 1
+        chosen_custom = custom_tracks[(seq - 1) % len(custom_tracks)]
+        print(f"Music pool ({len(custom_tracks)} tracks, seq={seq}): selected '{chosen_custom}'")
         return chosen_custom
 
     if FREESOUND_API_KEY:
         try:
-            query = urllib.parse.quote("soft relaxing piano calm ambient instrumental")
+            mood_queries = [
+                "melancholic emotional ambient piano pad",
+                "cinematic felt piano reverb calm",
+                "nostalgic ambient piano warm",
+                "sad emotional lofi piano instrumental",
+            ]
+            chosen_q = random.choice(mood_queries)
+            query = urllib.parse.quote(chosen_q)
             url = (
                 f"https://freesound.org/apiv2/search/text/"
-                f"?query={query}&filter=duration:[20 TO 240]&fields=id,name,previews"
+                f"?query={query}&filter=duration:[25 TO 240]&fields=id,name,previews"
                 f"&page_size=10&token={FREESOUND_API_KEY}"
             )
             r = requests.get(url, timeout=15)
@@ -2095,17 +2124,19 @@ def fetch_relaxing_piano(target_duration):
     subprocess.run(
         [
             "ffmpeg", "-y",
+            "-f", "lavfi", "-i", f"sine=frequency=110.00:duration={target_duration:.2f}",
+            "-f", "lavfi", "-i", f"sine=frequency=220.00:duration={target_duration:.2f}",
             "-f", "lavfi", "-i", f"sine=frequency=261.63:duration={target_duration:.2f}",
             "-f", "lavfi", "-i", f"sine=frequency=329.63:duration={target_duration:.2f}",
-            "-f", "lavfi", "-i", f"sine=frequency=392.00:duration={target_duration:.2f}",
             "-f", "lavfi", "-i", f"sine=frequency=493.88:duration={target_duration:.2f}",
             "-filter_complex",
-            "[0:a]tremolo=f=0.25:d=0.6[a0];"
-            "[1:a]tremolo=f=0.33:d=0.6[a1];"
-            "[2:a]tremolo=f=0.20:d=0.6[a2];"
-            "[3:a]tremolo=f=0.15:d=0.7[a3];"
-            "[a0][a1][a2][a3]amix=inputs=4:duration=first,"
-            "lowpass=f=650,aecho=0.8:0.88:120|240:0.4|0.3,volume=0.18",
+            "[0:a]tremolo=f=0.14:d=0.45[a0];"
+            "[1:a]tremolo=f=0.22:d=0.55[a1];"
+            "[2:a]tremolo=f=0.28:d=0.55[a2];"
+            "[3:a]tremolo=f=0.18:d=0.60[a3];"
+            "[4:a]tremolo=f=0.12:d=0.70[a4];"
+            "[a0][a1][a2][a3][a4]amix=inputs=5:duration=first,"
+            "lowpass=f=950,aecho=0.82:0.88:90|170|290:0.35|0.25|0.18,volume=0.20",
             "synth_piano.mp3"
         ],
         check=True
@@ -2189,19 +2220,19 @@ def render_ffmpeg(piano_file, vo_duration, total_duration, sentence_start_times)
         f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
     )
 
-    # Whisper-sensitive piano pocket + smooth sidechain ducking + subtle ASMR drift
+    # Warm pad pocket + breathing sidechain ducking (swells smoothly in stanza pauses)
     a_filter = (
         f"[3:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
         f"asplit=2[voice_main][voice_sc];"
         f"[1:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"highpass=f=180,"
-        f"equalizer=f=500:width_type=o:w=1.5:g=-3.0,"
-        f"equalizer=f=2400:width_type=o:w=1.8:g=-5.0,"
-        f"lowpass=f=2800,"
+        f"highpass=f=48,"
+        f"equalizer=f=320:width_type=o:w=1.2:g=-2.0,"
+        f"equalizer=f=2200:width_type=o:w=1.5:g=-4.5,"
+        f"lowpass=f=4200,"
         f"extrastereo=m=1.25,"
         f"volume={PIANO_VOLUME:.2f}[piano_eq];"
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.015:ratio=4:attack=25:release=900:makeup=1[piano_ducked];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.018:ratio=2.8:attack=30:release=420:makeup=1[piano_ducked];"
         f"[2:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
         f"volume={ASMR_VOLUME:.3f}[asmr_soft];"
