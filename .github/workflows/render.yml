@@ -21,7 +21,7 @@ on:
           - "1"
         default: "0"
       pedalboard_preset:
-        description: "Spotify Pedalboard vocal mastering preset"
+        description: "Spotify Pedalboard vocal mastering (natural_story auto-adapts per voice pitch)"
         type: choice
         options:
           - "natural_story"
@@ -31,6 +31,18 @@ on:
           - "whisper_intimate"
           - "warm_broadcast"
         default: "natural_story"
+      voice_selection:
+        description: "Multi-voice selection when multiple valid refs exist (rotate = next per video)"
+        type: choice
+        options:
+          - "rotate"
+          - "random"
+          - "first"
+        default: "rotate"
+      voice_reference_file:
+        description: "Optional specific voice file (e.g. voices/calm_man.wav); blank = auto-select"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -46,8 +58,11 @@ jobs:
       VOICE_ENGINE: ${{ inputs.voice_engine || 'chatterbox' }}
       USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
       PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'natural_story' }}
-      # Optional explicit path (e.g. "audio/my_voice.wav"); leave blank for auto-detection
-      VOICE_REFERENCE_FILE: ""
+      VOICE_SELECTION_MODE: ${{ inputs.voice_selection || 'rotate' }}
+      # Optional explicit path (e.g. "voices/neelam.wav"); leave blank for automatic pool selection
+      VOICE_REFERENCE_FILE: ${{ inputs.voice_reference_file || '' }}
+      GITHUB_RUN_NUMBER: ${{ github.run_number }}
+      GITHUB_RUN_ID: ${{ github.run_id }}
 
     steps:
       - name: Checkout repository
@@ -146,13 +161,15 @@ jobs:
 
           python - <<'PY'
           import sys
-          from render_cloud import find_reference_file
+          from render_cloud import find_reference_file, list_valid_reference_files
+          pool = list_valid_reference_files()
           ref = find_reference_file()
           if not ref:
-              print("ERROR: Voice reference file is missing in the repository root!")
-              print("Upload voice_ref.wav (recommended) or voice_ref.mp3, or run with use_default_voice=1.")
+              print("ERROR: No valid voice reference file found!")
+              print("Upload clean >=5.5s solo voice clips into voices/ (or voice_ref.wav in repo root), or run with use_default_voice=1.")
               sys.exit(1)
-          print(f"Voice reference found successfully: {ref}")
+          print(f"Valid voice pool ({len(pool)}): {pool}")
+          print(f"Selected voice reference for this run: {ref}")
           PY
 
       - name: Run Video Render and Upload
