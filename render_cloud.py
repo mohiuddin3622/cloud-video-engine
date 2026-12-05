@@ -129,6 +129,11 @@ VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
 
+# Track whether user explicitly pinned Chatterbox knobs via env vars
+_EXPLICIT_VOICE_TEMP = os.environ.get("VOICE_TEMPERATURE", "").strip() != ""
+_EXPLICIT_VOICE_EXAG = os.environ.get("VOICE_EXAGGERATION", "").strip() != ""
+_EXPLICIT_VOICE_CFG = os.environ.get("VOICE_CFG_WEIGHT", "").strip() != ""
+
 # Anti-robotic Chatterbox defaults tuned for soft, calm natural-human storytelling
 VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.46)
 VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.38)
@@ -154,6 +159,14 @@ PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "natural_story").strip()
 # ============================================================================
 
 VOICE_REFERENCE_FILE = os.environ.get("VOICE_REFERENCE_FILE", "").strip()
+# Multi-voice selection when >1 valid ref exists: "rotate" (next per video), "random", or "first"
+VOICE_SELECTION_MODE = os.environ.get("VOICE_SELECTION_MODE", "rotate").strip().lower()
+if VOICE_SELECTION_MODE not in ("rotate", "random", "first"):
+    VOICE_SELECTION_MODE = "rotate"
+
+VOICE_POOL_DIRS = ("voices", "voice_refs")
+VOICE_EXTENSIONS = (".wav", ".mp3", ".m4a", ".flac", ".ogg")
+GENERATED_REF_BASENAMES = {"voice_ref_24k.wav", "voice_ref_cond_24k.wav"}
 
 # Explicit/clean reference names take priority over legacy sample filenames
 REFERENCE_CANDIDATES = [
@@ -167,6 +180,9 @@ REFERENCE_CANDIDATES = [
     "audio/voice_ref.wav",
     "audio/voice_ref.mp3",
     "audio/voice_ref_clean.wav",
+]
+
+LEGACY_REFERENCE_CANDIDATES = [
     "Consider_this_profound_idea_We_Marcus｜Classic_Reader.mp3",
     "Consider_this_profound_idea_We_Marcus|Classic_Reader.mp3",
     "voice_ref - Copy (3).mp3",
@@ -465,10 +481,118 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
     return audio
 
 
+MASTER_EQ_PROFILES = {
+    # Female / bright storytelling (F0 >= 162 Hz): airy clarity + tight sub-rumble cut
+    "natural_story": dict(
+        hp=68.0, ls_f=170.0, ls_g=0.5, mid_f=300.0, mid_g=-0.9, mid_q=1.0,
+        pres_f=2800.0, pres_g=0.3, pres_q=0.9, hs_f=8500.0, hs_g=-0.5,
+        thr=-21.0, ratio=1.8, att=22.0, rel=220.0, gain=1.5, comp_thr=0.09, makeup=1.18,
+        deess="deesser=i=0.12:m=0.30:f=0.50:s=o", lufs=-15.5, lra=7.5,
+    ),
+    # Mid male / warm neutral narrator (128-162 Hz F0): full warmth + gentle top smoothing
+    "natural_mid": dict(
+        hp=55.0, ls_f=155.0, ls_g=0.8, mid_f=300.0, mid_g=-0.9, mid_q=1.0,
+        pres_f=2800.0, pres_g=-0.3, pres_q=0.9, hs_f=8000.0, hs_g=-0.9,
+        thr=-21.0, ratio=1.8, att=22.0, rel=220.0, gain=1.5, comp_thr=0.09, makeup=1.18,
+        deess="deesser=i=0.13:m=0.32:f=0.50:s=o", lufs=-15.5, lra=7.5,
+    ),
+    # Deep baritone (<128 Hz F0): preserves 60-95 Hz chest resonance + smooths S3Gen fizz
+    "warm_baritone": dict(
+        hp=48.0, ls_f=145.0, ls_g=1.2, mid_f=290.0, mid_g=-0.9, mid_q=1.0,
+        pres_f=2800.0, pres_g=-1.0, pres_q=0.9, hs_f=7500.0, hs_g=-1.6,
+        thr=-21.0, ratio=1.8, att=22.0, rel=240.0, gain=1.5, comp_thr=0.09, makeup=1.18,
+        deess="deesser=i=0.14:m=0.35:f=0.50:s=o", lufs=-15.5, lra=7.5,
+    ),
+    "calm_whisper": dict(
+        hp=50.0, ls_f=155.0, ls_g=2.2, mid_f=280.0, mid_g=-1.8, mid_q=1.1,
+        pres_f=2800.0, pres_g=1.1, pres_q=1.0, hs_f=9500.0, hs_g=0.6,
+        thr=-23.0, ratio=2.6, att=14.0, rel=200.0, gain=3.0, comp_thr=0.08, makeup=1.25,
+        deess="deesser=i=0.26:m=0.40:f=0.50:s=o", lufs=-14.0, lra=6.0,
+    ),
+    "warm_calm": dict(
+        hp=65.0, ls_f=155.0, ls_g=2.2, mid_f=280.0, mid_g=-1.8, mid_q=1.1,
+        pres_f=2800.0, pres_g=1.0, pres_q=1.0, hs_f=9000.0, hs_g=-0.5,
+        thr=-22.0, ratio=2.2, att=18.0, rel=220.0, gain=2.0, comp_thr=0.08, makeup=1.22,
+        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-14.5, lra=6.5,
+    ),
+    "whisper_intimate": dict(
+        hp=75.0, ls_f=160.0, ls_g=1.6, mid_f=280.0, mid_g=-2.0, mid_q=1.1,
+        pres_f=3000.0, pres_g=1.4, pres_q=1.1, hs_f=9500.0, hs_g=1.5,
+        thr=-24.0, ratio=3.0, att=10.0, rel=160.0, gain=3.5, comp_thr=0.07, makeup=1.28,
+        deess="deesser=i=0.26:m=0.40:f=0.50:s=o", lufs=-14.0, lra=6.0,
+    ),
+    "warm_broadcast": dict(
+        hp=75.0, ls_f=165.0, ls_g=2.0, mid_f=280.0, mid_g=-2.2, mid_q=1.2,
+        pres_f=3100.0, pres_g=1.8, pres_q=1.0, hs_f=9500.0, hs_g=1.2,
+        thr=-20.0, ratio=2.8, att=12.0, rel=160.0, gain=2.5, comp_thr=0.09, makeup=1.24,
+        deess="deesser=i=0.24:m=0.38:f=0.50:s=o", lufs=-14.0, lra=6.0,
+    ),
+}
+
+
+def compute_adaptive_voice_profile(
+    ref_f0,
+    base_temp,
+    base_exag,
+    base_cfg,
+    requested_preset,
+    explicit_temp=False,
+    explicit_exag=False,
+    explicit_cfg=False,
+):
+    """
+    Tailors mastering EQ, Chatterbox delivery knobs, and pitch-buzz thresholds to the
+    selected speaker's vocal register (deep baritone, mid male, or soft female) while
+    honoring explicit user overrides.
+    """
+    preset = requested_preset if requested_preset in MASTER_EQ_PROFILES else "natural_story"
+    temp = base_temp
+    exag = base_exag
+    cfg = base_cfg
+    buzz_floor_hz = 70.0
+    jit_cap_st = 0.55
+    sub_buzz_grace = 0.08
+
+    if ref_f0 and ref_f0 > 0:
+        if ref_f0 < 128.0:
+            if requested_preset == "natural_story":
+                preset = "warm_baritone"
+            if not explicit_temp:
+                temp = 0.45
+            if not explicit_exag:
+                exag = 0.35
+            if not explicit_cfg:
+                cfg = 0.36
+            buzz_floor_hz = max(52.0, min(70.0, ref_f0 * 0.62))
+            jit_cap_st = 0.68
+            sub_buzz_grace = 0.12
+        elif ref_f0 < 162.0:
+            if requested_preset == "natural_story":
+                preset = "natural_mid"
+            if not explicit_temp:
+                temp = 0.46
+            if not explicit_exag:
+                exag = 0.37
+            if not explicit_cfg:
+                cfg = 0.35
+            buzz_floor_hz = 70.0
+            jit_cap_st = 0.60
+            sub_buzz_grace = 0.09
+
+    return dict(
+        preset=preset,
+        temp=temp,
+        exag=exag,
+        cfg=cfg,
+        buzz_floor_hz=buzz_floor_hz,
+        jit_cap_st=jit_cap_st,
+        sub_buzz_grace=sub_buzz_grace,
+    )
+
+
 def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amount=0.0):
     """
-    Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz for warm, calm, clear TTS.
-    Presets: 'natural_story' (default), 'warm_baritone', 'calm_whisper', 'warm_calm', 'whisper_intimate', 'warm_broadcast'.
+    Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz from MASTER_EQ_PROFILES.
     Returns True if processed cleanly, False if Pedalboard is unavailable (triggers FFmpeg fallback).
     """
     try:
@@ -492,70 +616,16 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amo
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        if preset == "natural_story":
-            # Transparent close-mic mastering for warm human storytelling (male & female)
-            plugins = [
-                HighpassFilter(cutoff_frequency_hz=70.0),
-                LowShelfFilter(cutoff_frequency_hz=165.0, gain_db=0.6, q=0.707),
-                PeakFilter(cutoff_frequency_hz=300.0, gain_db=-0.9, q=1.0),
-                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=0.3, q=0.9),
-                HighShelfFilter(cutoff_frequency_hz=8500.0, gain_db=-0.5, q=0.707),
-                Compressor(threshold_db=-21.0, ratio=1.8, attack_ms=22.0, release_ms=220.0),
-                Gain(gain_db=1.5),
-            ]
-        elif preset == "warm_baritone":
-            # Preserves 68-85 Hz chest warmth while smoothing S3Gen metallic vocoder buzz
-            plugins = [
-                HighpassFilter(cutoff_frequency_hz=48.0),
-                LowShelfFilter(cutoff_frequency_hz=145.0, gain_db=1.2, q=0.707),
-                PeakFilter(cutoff_frequency_hz=290.0, gain_db=-0.9, q=1.0),
-                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=-1.0, q=0.9),
-                HighShelfFilter(cutoff_frequency_hz=7500.0, gain_db=-1.6, q=0.707),
-                Compressor(threshold_db=-21.0, ratio=1.8, attack_ms=22.0, release_ms=240.0),
-                Gain(gain_db=1.5),
-            ]
-        elif preset == "calm_whisper":
-            # Combined soothing chest warmth + soft breath air + even whisper leveling
-            plugins = [
-                HighpassFilter(cutoff_frequency_hz=50.0),
-                LowShelfFilter(cutoff_frequency_hz=155.0, gain_db=2.2, q=0.707),
-                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-1.8, q=1.1),
-                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=1.1, q=1.0),
-                HighShelfFilter(cutoff_frequency_hz=9500.0, gain_db=0.6, q=0.707),
-                Compressor(threshold_db=-23.0, ratio=2.6, attack_ms=14.0, release_ms=200.0),
-                Gain(gain_db=3.0),
-            ]
-        elif preset == "warm_calm":
-            plugins = [
-                HighpassFilter(cutoff_frequency_hz=65.0),
-                LowShelfFilter(cutoff_frequency_hz=155.0, gain_db=2.2, q=0.707),
-                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-1.8, q=1.1),
-                PeakFilter(cutoff_frequency_hz=2800.0, gain_db=1.0, q=1.0),
-                HighShelfFilter(cutoff_frequency_hz=9000.0, gain_db=-0.5, q=0.707),
-                Compressor(threshold_db=-22.0, ratio=2.2, attack_ms=18.0, release_ms=220.0),
-                Gain(gain_db=2.0),
-            ]
-        elif preset == "whisper_intimate":
-            plugins = [
-                HighpassFilter(cutoff_frequency_hz=75.0),
-                LowShelfFilter(cutoff_frequency_hz=160.0, gain_db=1.6, q=0.707),
-                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-2.0, q=1.1),
-                PeakFilter(cutoff_frequency_hz=3000.0, gain_db=1.4, q=1.1),
-                HighShelfFilter(cutoff_frequency_hz=9500.0, gain_db=1.5, q=0.707),
-                Compressor(threshold_db=-24.0, ratio=3.0, attack_ms=10.0, release_ms=160.0),
-                Gain(gain_db=3.5),
-            ]
-        else:
-            # "warm_broadcast": rich warmth + crisp 3.1 kHz clarity + broadcast leveling
-            plugins = [
-                HighpassFilter(cutoff_frequency_hz=75.0),
-                LowShelfFilter(cutoff_frequency_hz=165.0, gain_db=2.0, q=0.707),
-                PeakFilter(cutoff_frequency_hz=280.0, gain_db=-2.2, q=1.2),
-                PeakFilter(cutoff_frequency_hz=3100.0, gain_db=1.8, q=1.0),
-                HighShelfFilter(cutoff_frequency_hz=9500.0, gain_db=1.2, q=0.707),
-                Compressor(threshold_db=-20.0, ratio=2.8, attack_ms=12.0, release_ms=160.0),
-                Gain(gain_db=2.5),
-            ]
+        cfg = MASTER_EQ_PROFILES.get(preset, MASTER_EQ_PROFILES["natural_story"])
+        plugins = [
+            HighpassFilter(cutoff_frequency_hz=cfg["hp"]),
+            LowShelfFilter(cutoff_frequency_hz=cfg["ls_f"], gain_db=cfg["ls_g"], q=0.707),
+            PeakFilter(cutoff_frequency_hz=cfg["mid_f"], gain_db=cfg["mid_g"], q=cfg["mid_q"]),
+            PeakFilter(cutoff_frequency_hz=cfg["pres_f"], gain_db=cfg["pres_g"], q=cfg["pres_q"]),
+            HighShelfFilter(cutoff_frequency_hz=cfg["hs_f"], gain_db=cfg["hs_g"], q=0.707),
+            Compressor(threshold_db=cfg["thr"], ratio=cfg["ratio"], attack_ms=cfg["att"], release_ms=cfg["rel"]),
+            Gain(gain_db=cfg["gain"]),
+        ]
 
         if room_amount > 0.0:
             wet = min(0.12, room_amount * 0.40)
@@ -585,27 +655,243 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amo
 # 11. REFERENCE VOICE DETECTION & UNPROCESSED PREPARATION
 # ============================================================================
 
-def find_reference_file():
-    candidates = []
-    if VOICE_REFERENCE_FILE:
-        candidates.append(VOICE_REFERENCE_FILE)
-    candidates.extend(REFERENCE_CANDIDATES)
+def _add_unique_ref(seen, out, path):
+    norm = os.path.normpath(path).replace("\\", "/")
+    base = os.path.basename(norm).lower()
+    if (
+        norm in seen
+        or base in GENERATED_REF_BASENAMES
+        or not os.path.isfile(norm)
+        or os.path.getsize(norm) <= 5000
+    ):
+        return
+    seen.add(norm)
+    out.append(norm)
 
+
+def discover_reference_candidates(include_legacy=False):
+    """Discovers candidate voice references in root and voices/ folders deterministically."""
     seen = set()
-    matches = []
-    for candidate in candidates:
-        if candidate in seen:
-            continue
-        seen.add(candidate)
-        if os.path.isfile(candidate) and os.path.getsize(candidate) > 5000:
-            matches.append(candidate)
+    out = []
 
-    if len(matches) > 1:
-        print(
-            f"NOTE: Multiple voice reference files found ({matches}). "
-            f"Using '{matches[0]}'."
+    for candidate in REFERENCE_CANDIDATES:
+        _add_unique_ref(seen, out, candidate)
+
+    # Support additional root/audio numbered or named voice_ref_* files without legacy "- Copy" junk
+    root_variants = []
+    for base_dir in (".", "audio"):
+        if os.path.isdir(base_dir):
+            for fname in sorted(os.listdir(base_dir), key=str.lower):
+                low = fname.lower()
+                if (
+                    low.startswith("voice_ref")
+                    and low.endswith(VOICE_EXTENSIONS)
+                    and " - copy" not in low
+                ):
+                    path = fname if base_dir == "." else os.path.join(base_dir, fname)
+                    root_variants.append(path)
+    for path in root_variants:
+        _add_unique_ref(seen, out, path)
+
+    # Scan dedicated multi-voice folders sorted predictably by filename
+    for folder in VOICE_POOL_DIRS:
+        if os.path.isdir(folder):
+            for fname in sorted(os.listdir(folder), key=str.lower):
+                if fname.lower().endswith(VOICE_EXTENSIONS):
+                    _add_unique_ref(seen, out, os.path.join(folder, fname))
+
+    if include_legacy or not out:
+        for candidate in LEGACY_REFERENCE_CANDIDATES:
+            _add_unique_ref(seen, out, candidate)
+
+    return out
+
+
+def validate_reference_audio(path):
+    """Verifies candidate clip is readable audio >= 5.5s with non-silent speech energy."""
+    if not os.path.isfile(path) or os.path.getsize(path) <= 5000:
+        return False, "file missing or too small"
+
+    try:
+        probe = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_type",
+                "-show_entries", "format=duration",
+                "-of", "json", path,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
         )
-    return matches[0] if matches else None
+        if probe.returncode != 0:
+            return False, "unreadable audio stream"
+        meta = json.loads(probe.stdout or "{}")
+        streams = meta.get("streams") or []
+        if not streams:
+            return False, "no audio stream found"
+        dur = float((meta.get("format") or {}).get("duration") or 0.0)
+        if dur < 5.5:
+            return False, f"duration {dur:.2f}s < 5.50s minimum"
+    except Exception as e:
+        return False, f"ffprobe failed ({e})"
+
+    mean_vol = None
+    max_vol = None
+    try:
+        vol = subprocess.run(
+            [
+                "ffmpeg", "-v", "info", "-t", "25", "-i", path,
+                "-af", "volumedetect", "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        stderr = vol.stderr or ""
+        m_mean = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", stderr)
+        m_max = re.search(r"max_volume:\s*([-\d.]+)\s*dB", stderr)
+        if m_mean:
+            mean_vol = float(m_mean.group(1))
+        if m_max:
+            max_vol = float(m_max.group(1))
+        if max_vol is not None and max_vol <= -32.0:
+            return False, f"peak too low ({max_vol:.1f} dB)"
+        if mean_vol is not None and mean_vol <= -52.0:
+            return False, f"mean volume too silent ({mean_vol:.1f} dB)"
+    except Exception:
+        pass
+
+    info = f"{dur:.1f}s"
+    if mean_vol is not None:
+        info += f", mean {mean_vol:.1f} dB"
+    return True, info
+
+
+def list_valid_reference_files():
+    """Returns validated voice reference files, skipping corrupt, silent, or <5.5s clips."""
+    candidates = discover_reference_candidates(include_legacy=False)
+    valid = []
+    for path in candidates:
+        ok, info = validate_reference_audio(path)
+        if ok:
+            valid.append(path)
+        else:
+            print(f"WARNING: Skipping invalid voice reference '{path}': {info}")
+    return valid
+
+
+def _match_explicit_reference(explicit, valid_paths):
+    target = explicit.strip().replace("\\", "/")
+    target_low = target.lower()
+    if not target_low:
+        return None
+    for p in valid_paths:
+        if p.lower() == target_low:
+            return p
+    for p in valid_paths:
+        base = os.path.basename(p).lower()
+        stem = os.path.splitext(base)[0]
+        if target_low in (base, stem):
+            return p
+    partial = [p for p in valid_paths if target_low in p.lower()]
+    return partial[0] if len(partial) == 1 else None
+
+
+def select_reference_from_pool(
+    valid_paths,
+    selection_mode=None,
+    explicit_ref=None,
+    run_number=None,
+    run_id=None,
+    payload_obj=None,
+):
+    """Selects exactly one validated voice reference for the current video."""
+    p_obj = payload if payload_obj is None else payload_obj
+    explicit = (
+        explicit_ref
+        if explicit_ref is not None
+        else (
+            VOICE_REFERENCE_FILE
+            or str(
+                p_obj.get("voice")
+                or p_obj.get("voice_ref")
+                or p_obj.get("voice_reference_file")
+                or ""
+            ).strip()
+        )
+    )
+    if explicit:
+        matched = _match_explicit_reference(explicit, valid_paths)
+        if matched:
+            return matched
+        return None
+
+    if not valid_paths:
+        return None
+    if len(valid_paths) == 1:
+        return valid_paths[0]
+
+    mode = (selection_mode or VOICE_SELECTION_MODE or "rotate").strip().lower()
+    if mode == "first":
+        return valid_paths[0]
+
+    r_id = run_id if run_id is not None else os.environ.get("GITHUB_RUN_ID", "").strip()
+    r_row = str(p_obj.get("row_id") or "").strip()
+    if mode == "random":
+        if r_id:
+            rng = random.Random(f"{r_id}-{r_row or row_id}")
+            return rng.choice(valid_paths)
+        return random.SystemRandom().choice(valid_paths)
+
+    r_num = (
+        str(run_number).strip()
+        if run_number is not None
+        else os.environ.get("GITHUB_RUN_NUMBER", "").strip()
+    )
+    if r_num.isdigit() and int(r_num) >= 1:
+        seq = int(r_num)
+    elif r_row.isdigit() and int(r_row) >= 1:
+        seq = int(r_row)
+    else:
+        seq = 1
+    return valid_paths[(seq - 1) % len(valid_paths)]
+
+
+def find_reference_file():
+    explicit = (
+        VOICE_REFERENCE_FILE
+        or str(
+            payload.get("voice")
+            or payload.get("voice_ref")
+            or payload.get("voice_reference_file")
+            or ""
+        ).strip()
+    )
+    if explicit:
+        norm_explicit = os.path.normpath(explicit).replace("\\", "/")
+        if os.path.isfile(norm_explicit) and os.path.getsize(norm_explicit) > 5000:
+            ok, info = validate_reference_audio(norm_explicit)
+            if ok:
+                print(f"Using explicit voice reference: {norm_explicit} ({info})")
+                return norm_explicit
+            print(f"ERROR: Explicit voice reference '{norm_explicit}' invalid: {info}")
+            return None
+
+    valid_paths = list_valid_reference_files()
+    chosen = select_reference_from_pool(valid_paths, explicit_ref=explicit or None)
+    if explicit and not chosen:
+        print(f"ERROR: Requested voice reference '{explicit}' was not found in valid pool: {valid_paths}")
+        return None
+
+    if len(valid_paths) > 1 and chosen:
+        print(
+            f"Voice pool ({len(valid_paths)} valid, mode={VOICE_SELECTION_MODE}): "
+            f"{valid_paths} -> selected '{chosen}'"
+        )
+    elif chosen:
+        print(f"Voice reference found: {chosen}")
+    return chosen
 
 
 def compact_reference_for_chatterbox(in_wav, out_wav):
@@ -718,7 +1004,7 @@ def prepare_reference_voice_clip():
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", found,
-                    "-vn", "-ss", "0", "-t", "30", "-af", "anull",
+                    "-vn", "-ss", "0", "-t", "40", "-af", "anull",
                     "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
                     out
                 ],
@@ -974,9 +1260,9 @@ def trim_take_edges(wav_np, sr):
     return audio[start_idx:end_idx]
 
 
-def frame_pitch_jitter(wav, sr):
+def frame_pitch_jitter(wav, sr, buzz_floor_hz=70.0):
     """
-    Measures frame-to-frame F0 jitter (semitones) and sub-70 Hz gravelly buzz ratio.
+    Measures frame-to-frame F0 jitter (semitones) and sub-floor gravelly buzz ratio.
     Lower values indicate smoother, less robotic/metallic speech synthesis.
     """
     try:
@@ -997,12 +1283,12 @@ def frame_pitch_jitter(wav, sr):
             return 0.0, 0.0
         pair_ok = ok[:-1] & ok[1:]
         if not np.any(pair_ok):
-            return 0.0, float((f0[ok] < 70.0).mean())
+            return 0.0, float((f0[ok] < buzz_floor_hz).mean())
         steps = np.abs(12.0 * np.log2(f0[1:][pair_ok] / f0[:-1][pair_ok]))
         steps = steps[steps < 5.0]
         mean_jitter = float(np.mean(steps)) if len(steps) else 0.0
-        sub70 = float((f0[ok] < 70.0).mean())
-        return mean_jitter, sub70
+        sub_buzz = float((f0[ok] < buzz_floor_hz).mean())
+        return mean_jitter, sub_buzz
     except Exception:
         return 0.0, 0.0
 
@@ -1107,14 +1393,14 @@ def adjust_speed(samples, sr, speed):
 
 def apply_gentle_pitch_match(in_wav, out_wav, f_ref, f_gen):
     """
-    Applies a clamped, formant-preserving pitch nudge when generated median F0
-    drifts >= 0.45 semitones from the reference voice. Returns path to use next.
+    Applies a clamped, formant-preserving pitch nudge only when global generated median F0
+    drifts >= 0.95 semitones from the reference voice (avoids double Rubberband blurring on minor shifts).
     """
     if PITCH_MATCH_STRENGTH <= 0 or not f_ref or not f_gen or f_ref <= 0 or f_gen <= 0:
         return in_wav
 
     semitones_diff = float(12.0 * np.log2(f_ref / f_gen))
-    if abs(semitones_diff) < 0.45:
+    if abs(semitones_diff) < 0.95:
         return in_wav
 
     nudge_st = float(np.clip(semitones_diff * PITCH_MATCH_STRENGTH, -1.2, 1.2))
@@ -1271,19 +1557,18 @@ def generate_chatterbox_voiceover(text):
 
             sr = int(getattr(tts_model, "sr", 24000))
             ref_emb = None
+            voice_prof = compute_adaptive_voice_profile(
+                None,
+                VOICE_TEMPERATURE,
+                VOICE_EXAGGERATION,
+                VOICE_CFG_WEIGHT,
+                PEDALBOARD_PRESET,
+                explicit_temp=_EXPLICIT_VOICE_TEMP,
+                explicit_exag=_EXPLICIT_VOICE_EXAG,
+                explicit_cfg=_EXPLICIT_VOICE_CFG,
+            )
 
             if cond_clip and os.path.exists(cond_clip):
-                print("Preparing reference speaker conditionals...")
-                if use_standard:
-                    tts_model.prepare_conditionals(
-                        cond_clip, exaggeration=VOICE_EXAGGERATION
-                    )
-                else:
-                    try:
-                        tts_model.prepare_conditionals(cond_clip, norm_loudness=True)
-                    except RuntimeError:
-                        tts_model.prepare_conditionals(cond_clip, norm_loudness=False)
-                ref_emb = load_reference_embedding(tts_model, cond_clip)
                 if analysis_clip and os.path.exists(analysis_clip):
                     ref_audio, ref_sr = sf.read(analysis_clip, dtype="float32")
                     if ref_audio.ndim > 1:
@@ -1292,21 +1577,47 @@ def generate_chatterbox_voiceover(text):
                     ref_var = pitch_variation(ref_audio, ref_sr)
                     if ref_f0:
                         print(f"Reference vocal profile: median_f0={ref_f0:.1f} Hz, pitch_var={ref_var:.3f}")
+                        voice_prof = compute_adaptive_voice_profile(
+                            ref_f0,
+                            VOICE_TEMPERATURE,
+                            VOICE_EXAGGERATION,
+                            VOICE_CFG_WEIGHT,
+                            PEDALBOARD_PRESET,
+                            explicit_temp=_EXPLICIT_VOICE_TEMP,
+                            explicit_exag=_EXPLICIT_VOICE_EXAG,
+                            explicit_cfg=_EXPLICIT_VOICE_CFG,
+                        )
+                        print(
+                            f"Adaptive voice profile -> preset={voice_prof['preset']}, "
+                            f"temp={voice_prof['temp']:.2f}, exag={voice_prof['exag']:.2f}, "
+                            f"cfg={voice_prof['cfg']:.2f}, buzz_floor={voice_prof['buzz_floor_hz']:.1f} Hz"
+                        )
+                print("Preparing reference speaker conditionals...")
+                if use_standard:
+                    tts_model.prepare_conditionals(
+                        cond_clip, exaggeration=voice_prof["exag"]
+                    )
+                else:
+                    try:
+                        tts_model.prepare_conditionals(cond_clip, norm_loudness=True)
+                    except RuntimeError:
+                        tts_model.prepare_conditionals(cond_clip, norm_loudness=False)
+                ref_emb = load_reference_embedding(tts_model, cond_clip)
             else:
                 print("Using Chatterbox Standard built-in default voice (1 take per stanza; no reference clip).")
 
             if use_standard:
                 gen_kwargs = dict(
-                    temperature=VOICE_TEMPERATURE,
+                    temperature=voice_prof["temp"],
                     repetition_penalty=1.20,
                     min_p=0.05,
                     top_p=1.0,
-                    exaggeration=VOICE_EXAGGERATION,
-                    cfg_weight=VOICE_CFG_WEIGHT
+                    exaggeration=voice_prof["exag"],
+                    cfg_weight=voice_prof["cfg"]
                 )
             else:
                 gen_kwargs = dict(
-                    temperature=VOICE_TEMPERATURE,
+                    temperature=voice_prof["temp"],
                     repetition_penalty=1.18,
                     top_p=0.95
                 )
@@ -1352,7 +1663,11 @@ def generate_chatterbox_voiceover(text):
                     score = voice_similarity(tts_model, ref_emb, wav_np, sr)
                     f0_take = median_pitch_hz_array(wav_np, sr)
                     var = pitch_variation(wav_np, sr) if n_takes > 1 else 0.0
-                    jitter, sub70 = frame_pitch_jitter(wav_np, sr) if n_takes > 1 else (0.0, 0.0)
+                    jitter, sub_buzz = (
+                        frame_pitch_jitter(wav_np, sr, buzz_floor_hz=voice_prof["buzz_floor_hz"])
+                        if n_takes > 1
+                        else (0.0, 0.0)
+                    )
                     tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
                     dur_take = len(wav_np) / float(sr)
                     expected_max_dur = max(3.6, len(phrase) * 0.145)
@@ -1361,11 +1676,11 @@ def generate_chatterbox_voiceover(text):
                         f"Take {c + 1}/{n_takes}: "
                         f"similarity={score if score is None else round(score, 4)}, "
                         f"f0={f0_take if f0_take is None else round(f0_take, 1)} Hz, "
-                        f"jitter={jitter:.2f}st, <70Hz={sub70*100:.0f}%, dur={dur_take:.2f}s"
+                        f"jitter={jitter:.2f}st, <{voice_prof['buzz_floor_hz']:.0f}Hz={sub_buzz*100:.0f}%, dur={dur_take:.2f}s"
                         f"{' [tail-spike]' if tail_pen > 0 else ''}"
                         f"{' [long-dur]' if dur_pen > 0 else ''}"
                     )
-                    takes.append((wav_np, score, var, f0_take, tail_pen + dur_pen, jitter, sub70))
+                    takes.append((wav_np, score, var, f0_take, tail_pen + dur_pen, jitter, sub_buzz))
 
                 scored = [t for t in takes if t[1] is not None]
                 if scored:
@@ -1373,10 +1688,10 @@ def generate_chatterbox_voiceover(text):
                     close = [t for t in scored if t[1] >= top - 0.030]
 
                     def _take_rank(t):
-                        _, sim, var_t, f0_t, glitch_pen, jit_t, sub70_t = t
+                        _, sim, var_t, f0_t, glitch_pen, jit_t, buzz_t = t
                         rank = sim - glitch_pen
-                        rank -= 0.08 * max(0.0, jit_t - 0.55)
-                        rank -= 0.10 * max(0.0, sub70_t - 0.08)
+                        rank -= 0.08 * max(0.0, jit_t - voice_prof["jit_cap_st"])
+                        rank -= 0.10 * max(0.0, buzz_t - voice_prof["sub_buzz_grace"])
                         if ref_f0 and f0_t and f0_t > 0:
                             rank -= 0.09 * abs(np.log2(f0_t / ref_f0))
                         if ref_var and ref_var > 0 and var_t > 0:
@@ -1483,23 +1798,14 @@ def generate_chatterbox_voiceover(text):
             if f_gen:
                 print(f"PITCH REPORT (built-in voice): generated={f_gen:.1f} Hz")
 
-        is_natural_story = (PEDALBOARD_PRESET == "natural_story")
-        is_baritone_preset = (PEDALBOARD_PRESET == "warm_baritone")
-        is_gentle_preset = (is_natural_story or is_baritone_preset)
-        deesser_filter = (
-            "deesser=i=0.12:m=0.30:f=0.50:s=o"
-            if is_natural_story
-            else (
-                "deesser=i=0.14:m=0.35:f=0.50:s=o"
-                if is_baritone_preset
-                else "deesser=i=0.26:m=0.40:f=0.50:s=o"
-            )
+        effective_preset = (
+            voice_prof["preset"]
+            if VOICE_ENGINE not in ("edge_andrew", "edge_ryan") and "voice_prof" in locals()
+            else PEDALBOARD_PRESET
         )
-        loudnorm_filter = (
-            "loudnorm=I=-15.5:TP=-1.5:LRA=7.5"
-            if is_gentle_preset
-            else "loudnorm=I=-14:TP=-1.5:LRA=6"
-        )
+        m_cfg = MASTER_EQ_PROFILES.get(effective_preset, MASTER_EQ_PROFILES["natural_story"])
+        deesser_filter = m_cfg["deess"]
+        loudnorm_filter = f"loudnorm=I={m_cfg['lufs']}:TP=-1.5:LRA={m_cfg['lra']}"
 
         pb_done = False
         if USE_PEDALBOARD:
@@ -1522,7 +1828,7 @@ def generate_chatterbox_voiceover(text):
                 pb_done = apply_pedalboard_mastering(
                     "voice_44k.wav",
                     "voice_pb.wav",
-                    preset=PEDALBOARD_PRESET,
+                    preset=effective_preset,
                     room_amount=VOICE_ROOM,
                 )
             except Exception as e_pre:
@@ -1555,37 +1861,19 @@ def generate_chatterbox_voiceover(text):
                     check=True
                 )
         else:
-            # Pure FFmpeg fallback chain (if USE_PEDALBOARD=0 or pedalboard is not installed)
-            if is_natural_story:
-                chain = [
-                    "aformat=sample_rates=44100:channel_layouts=mono",
-                    "highpass=f=70",
-                    "equalizer=f=165:width_type=o:w=1.2:g=0.6",
-                    "equalizer=f=300:width_type=o:w=1.0:g=-0.9",
-                    "equalizer=f=2800:width_type=o:w=1.1:g=0.3",
-                    "treble=g=-0.5:f=8500",
-                ]
-                comp_filter = "acompressor=threshold=0.09:ratio=1.8:attack=22:release=220:makeup=1.18"
-            elif is_baritone_preset:
-                chain = [
-                    "aformat=sample_rates=44100:channel_layouts=mono",
-                    "highpass=f=48",
-                    "equalizer=f=145:width_type=o:w=1.2:g=1.2",
-                    "equalizer=f=290:width_type=o:w=1.0:g=-0.9",
-                    "equalizer=f=2800:width_type=o:w=1.1:g=-1.0",
-                    "treble=g=-1.6:f=7500",
-                ]
-                comp_filter = "acompressor=threshold=0.09:ratio=1.8:attack=22:release=240:makeup=1.18"
-            else:
-                chain = [
-                    "aformat=sample_rates=44100:channel_layouts=mono",
-                    "highpass=f=50",
-                    "equalizer=f=155:width_type=o:w=1.2:g=2.2",
-                    "equalizer=f=280:width_type=o:w=1.1:g=-1.8",
-                    "equalizer=f=2800:width_type=o:w=1.2:g=1.1",
-                    "treble=g=0.6:f=9500",
-                ]
-                comp_filter = "acompressor=threshold=0.08:ratio=2.6:attack=15:release=180:makeup=1.25"
+            # Pure FFmpeg fallback chain driven from MASTER_EQ_PROFILES
+            chain = [
+                "aformat=sample_rates=44100:channel_layouts=mono",
+                f"highpass=f={m_cfg['hp']:.0f}",
+                f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}",
+                f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}",
+                f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}",
+                f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}",
+            ]
+            comp_filter = (
+                f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
+                f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+            )
 
             if match_eq:
                 chain.append(match_eq)
@@ -1762,16 +2050,17 @@ def fetch_relaxing_piano(target_duration):
 
     excluded = {
         "asmr.mp3", "voice.mp3", "voice_raw.mp3", "voice_edge.mp3",
-        "seed_ref.mp3", "cloud_piano.mp3", "synth_piano.mp3"
-    } | {os.path.basename(c) for c in REFERENCE_CANDIDATES}
+        "seed_ref.mp3", "cloud_piano.mp3", "synth_piano.mp3",
+        "ref.mp3", "ref.wav",
+    } | {os.path.basename(c).lower() for c in discover_reference_candidates(include_legacy=True)}
     if VOICE_REFERENCE_FILE:
-        excluded.add(os.path.basename(VOICE_REFERENCE_FILE))
+        excluded.add(os.path.basename(VOICE_REFERENCE_FILE).lower())
 
     custom_tracks = [
         f for f in (
             glob.glob("*.mp3") + glob.glob("music/*.mp3") + glob.glob("audio/*.mp3")
         )
-        if os.path.basename(f) not in excluded
+        if os.path.basename(f).lower() not in excluded
         and "voice_ref" not in os.path.basename(f).lower()
         and "classic_reader" not in os.path.basename(f).lower()
         and os.path.getsize(f) > 10_000
@@ -2067,7 +2356,7 @@ def main():
     print(f"Title: {title} | Niche: {niche}")
     print(
         f"Voice model: {VOICE_MODEL} | use_default_voice: {USE_DEFAULT_VOICE} | "
-        f"pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
+        f"selection: {VOICE_SELECTION_MODE} | pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
     )
     print(
         f"Speed: {VOICE_SPEED} | Temp: {VOICE_TEMPERATURE} | "
