@@ -211,7 +211,7 @@ VO_START_DELAY = 0.30         # Instant emotional entry (300ms)
 EXTRA_TAIL_SECONDS = 2.8      # Ambient chord tail after voiceover ends
 AUDIO_FADE_DURATION = 1.50    # Smooth 1.50s audio fade-out
 VIDEO_FADE_DURATION = 0.35    # 0.35s visual micro-dissolve for seamless Reels loop
-PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.17)))
+PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.22)))
 ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.015)))
 
 
@@ -2056,7 +2056,7 @@ def fetch_relaxing_piano(target_duration):
     if VOICE_REFERENCE_FILE:
         excluded.add(os.path.basename(VOICE_REFERENCE_FILE).lower())
 
-    music_exts = (".mp3", ".wav", ".m4a")
+    music_exts = (".mp3", ".wav", ".m4a", ".flac", ".ogg")
     music_folder_tracks = []
     for folder in ("music", "audio"):
         if os.path.isdir(folder):
@@ -2069,7 +2069,7 @@ def fetch_relaxing_piano(target_duration):
                     and "classic_reader" not in low
                 ):
                     p = os.path.join(folder, fname).replace("\\", "/")
-                    if os.path.getsize(p) > 15_000 and get_duration(p) >= 12.0:
+                    if os.path.getsize(p) > 15_000 and get_duration(p) >= 8.0:
                         music_folder_tracks.append(p)
 
     root_tracks = [
