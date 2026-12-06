@@ -208,7 +208,7 @@ jobs:
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.35"
           PITCH_MATCH_STRENGTH: "0.45"
-          PIANO_VOLUME: "0.22"
+          PIANO_VOLUME: "0.24"
           ASMR_VOLUME: "0.015"
 
           # SPOTIFY PEDALBOARD MASTERING (PEDALBOARD_PRESET inherited from job env above)
