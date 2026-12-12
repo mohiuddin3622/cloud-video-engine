@@ -2321,6 +2321,7 @@ def _download_gdrive_public_file(file_id, dest_path):
     if not file_id:
         return False
     sess = requests.Session()
+    sess.headers.update({"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"})
     try:
         candidates = [
             f"https://drive.usercontent.google.com/download?id={urllib.parse.quote(file_id)}&export=download&confirm=t",
@@ -2329,6 +2330,14 @@ def _download_gdrive_public_file(file_id, dest_path):
         for url in candidates:
             with sess.get(url, stream=True, timeout=60, allow_redirects=True) as r:
                 ctype = (r.headers.get("Content-Type") or "").lower()
+                final_url = (r.url or "").lower()
+                if r.status_code in (401, 403) or "accounts.google.com" in final_url:
+                    print(
+                        f"Drive file '{file_id}' is PRIVATE (redirected to login / HTTP {r.status_code}). "
+                        "Share your Google Drive scenes folder as 'Anyone with the link -> Viewer', "
+                        "or set GDRIVE_SERVICE_ACCOUNT_JSON / GDRIVE_WEBAPP_URL in GitHub Secrets."
+                    )
+                    return False
                 if r.status_code == 200 and "text/html" not in ctype:
                     with open(dest_path, "wb") as f:
                         for chunk in r.iter_content(chunk_size=65536):
@@ -2338,6 +2347,12 @@ def _download_gdrive_public_file(file_id, dest_path):
                         return True
                 elif r.status_code == 200 and "text/html" in ctype:
                     html = r.text
+                    if "accounts.google.com" in html.lower() or "servicelogin" in html.lower():
+                        print(
+                            f"Drive file '{file_id}' requires Google sign-in. Share the Drive folder as "
+                            "'Anyone with the link -> Viewer', or set GDRIVE_SERVICE_ACCOUNT_JSON / GDRIVE_WEBAPP_URL."
+                        )
+                        return False
                     m_tok = re.search(r'name="confirm"\s+value="([^"]+)"', html)
                     m_uuid = re.search(r'name="uuid"\s+value="([^"]+)"', html)
                     if m_tok or m_uuid:
@@ -2368,12 +2383,25 @@ def _download_scene_via_url(url, dest_path):
     try:
         with requests.get(url, stream=True, timeout=60, allow_redirects=True) as r:
             ctype = (r.headers.get("Content-Type") or "").lower()
-            if r.status_code == 200 and "text/html" not in ctype:
+            if r.status_code != 200:
+                print(f"URL scene download HTTP {r.status_code} ({url})")
+                return False
+            if "application/json" in ctype:
+                data = r.json()
+                b64 = data.get("b64") or data.get("data") or ""
+                if data.get("ok") and b64:
+                    with open(dest_path, "wb") as f:
+                        f.write(base64.b64decode(b64))
+                    return _is_valid_video_file(dest_path)
+                print(f"URL scene JSON error: {data.get('error') or 'missing b64 payload'}")
+                return False
+            if "text/html" not in ctype:
                 with open(dest_path, "wb") as f:
                     for chunk in r.iter_content(chunk_size=65536):
                         if chunk:
                             f.write(chunk)
                 return _is_valid_video_file(dest_path)
+            print(f"URL scene returned HTML instead of video ({r.url[:100]})")
     except Exception as e:
         print(f"URL scene download warning ({url}): {e}")
     return False
