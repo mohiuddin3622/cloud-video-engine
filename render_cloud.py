@@ -4,7 +4,10 @@ import sys
 import glob
 import json
 import time
+import math
+import zlib
 import base64
+import struct
 import asyncio
 import random
 import urllib.parse
@@ -135,10 +138,10 @@ _EXPLICIT_VOICE_TEMP = os.environ.get("VOICE_TEMPERATURE", "").strip() != ""
 _EXPLICIT_VOICE_EXAG = os.environ.get("VOICE_EXAGGERATION", "").strip() != ""
 _EXPLICIT_VOICE_CFG = os.environ.get("VOICE_CFG_WEIGHT", "").strip() != ""
 
-# Anti-robotic Chatterbox defaults tuned for soft, calm natural-human storytelling
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.46)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.38)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.34)
+# Anti-robotic Chatterbox defaults tuned for intimate 2 AM soft confession storytelling
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.49)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.28)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.29)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
@@ -151,8 +154,8 @@ VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
 USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
-# Options: "natural_story" (default), "warm_baritone", "calm_whisper", "warm_calm", "whisper_intimate", "warm_broadcast"
-PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "natural_story").strip().lower()
+# Options: "intimate_2am" (default), "natural_story", "warm_baritone", "calm_whisper", "warm_calm", "whisper_intimate", "warm_broadcast"
+PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "intimate_2am").strip().lower()
 
 
 # ============================================================================
@@ -195,9 +198,9 @@ LEGACY_REFERENCE_CANDIDATES = [
 # ============================================================================
 
 # Supports 0.60x (slower) up to 1.50x (faster) without pitch shift
-VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 1.00)))
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.48)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.65)
+VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 1.06)))
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.30)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.46)
 
 # Gentle 1-octave spectral match + high-frequency boost guard
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.35)
@@ -207,12 +210,12 @@ SPECTRAL_MATCH_HF_MAX_BOOST_DB = 2.0
 PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.45)))
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
-# Studio Video & Audio Mix Timing (matched to ~18-24s viral Reels cadence)
-VO_START_DELAY = _env_float("VO_START_DELAY", 0.22)
-EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 1.45)
-AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 1.15)
+# Studio Video & Audio Mix Timing (tighter intimate Reels retention pacing)
+VO_START_DELAY = _env_float("VO_START_DELAY", 0.14)
+EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 0.95)
+AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 0.85)
 VIDEO_FADE_DURATION = _env_float("VIDEO_FADE_DURATION", 0.35)
-PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.25)))
+PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.26)))
 ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.012)))
 
 # Typography, Background Animation & Visual Grade: "whisprs" (default), "editorial_italic", or "legacy_stacked"
@@ -225,7 +228,8 @@ WATERMARK_TEXT = (
     or str(payload.get("watermark") or "").strip()
 )
 BG_ANIMATION = os.environ.get("BG_ANIMATION", "1").strip() != "0"
-BG_MOTION_ZOOM = max(0.0, min(0.14, _env_float("BG_MOTION_ZOOM", 0.06)))
+BG_MOTION_ZOOM = max(0.0, min(0.05, _env_float("BG_MOTION_ZOOM", 0.022)))
+LAST_STANZA_SPLIT_OFFSETS = []
 
 # Google Drive / External Per-Line Scene Hosting
 GDRIVE_SERVICE_ACCOUNT_JSON = os.environ.get("GDRIVE_SERVICE_ACCOUNT_JSON", "").strip()
@@ -392,7 +396,7 @@ def get_watermark_font():
 # 9. TEXT FORMATTING & STANZA SYNC
 # ============================================================================
 
-def wrap_stanza_lines(raw_line, width=28, balance=False):
+def wrap_stanza_lines(raw_line, width=28, balance=False, max_lines=None):
     has_dev = bool(re.search(r'[\u0900-\u097f]', raw_line))
     has_lat = bool(re.search(r'[A-Za-z]', raw_line))
     if has_dev and has_lat:
@@ -411,14 +415,109 @@ def wrap_stanza_lines(raw_line, width=28, balance=False):
                 out_lines.extend(textwrap.wrap(p, width=width))
         return out_lines
 
-    if balance and len(raw_line) > width and len(raw_line) <= 72:
-        max_try = min(38, len(raw_line))
+    if balance and len(raw_line) > width and len(raw_line) <= 84:
+        max_try = min(max(width + 10, 44), len(raw_line))
+        min_second = max(8, len(raw_line) // 4)
         for cand_w in range(max(width, len(raw_line) // 2 + 2), max_try + 1):
             wrapped = textwrap.wrap(raw_line, width=cand_w)
-            if len(wrapped) == 2 and len(wrapped[1]) >= 12:
+            if len(wrapped) == 2 and len(wrapped[1]) >= min_second:
                 return wrapped
 
-    return textwrap.wrap(raw_line, width=width)
+    wrapped = textwrap.wrap(raw_line, width=width)
+    if max_lines == 2 and len(wrapped) > 2:
+        for wider in range(width + 2, 52, 2):
+            cand = textwrap.wrap(raw_line, width=wider)
+            if len(cand) <= 2:
+                return cand
+        words = raw_line.split()
+        if len(words) >= 2:
+            mid = len(raw_line) // 2
+            best_split = min(
+                range(1, len(words)),
+                key=lambda k: abs(len(" ".join(words[:k])) - mid),
+            )
+            return [" ".join(words[:best_split]), " ".join(words[best_split:])]
+    return wrapped
+
+
+def split_stanza_subbeats(stanza, max_chars=56):
+    """
+    Splits a longer stanza (>max_chars) cleanly along a natural comma/semicolon pause
+    (or balanced middle boundary) into 2 visual caption beats so each beat stays <=2 lines.
+    Returns list of (subtext, char_share_fraction).
+    """
+    clean = re.sub(r'\s+', ' ', (stanza or "").replace("\n", " ")).strip()
+    if not clean or len(clean) <= max_chars:
+        return [(stanza, 1.0)]
+
+    n = len(clean)
+    target = n * 0.50
+    candidates = []
+    for m in re.finditer(r'[,;:]\s+', clean):
+        idx = m.end()
+        frac = idx / float(n)
+        if 0.28 <= frac <= 0.76:
+            candidates.append((abs(idx - target), idx))
+    if candidates:
+        split_at = min(candidates)[1]
+    else:
+        space_cands = [
+            (abs(m.start() - target), m.end())
+            for m in re.finditer(r'\s+', clean)
+            if 0.34 <= (m.start() / float(n)) <= 0.68
+        ]
+        if not space_cands:
+            return [(stanza, 1.0)]
+        split_at = min(space_cands)[1]
+
+    left = clean[:split_at].strip()
+    right = clean[split_at:].strip()
+    if len(left) < 12 or len(right) < 12:
+        return [(stanza, 1.0)]
+
+    total = max(len(left) + len(right), 1)
+    return [(left, len(left) / float(total)), (right, len(right) / float(total))]
+
+
+def write_center_scrim_png(out_path="center_scrim.png", w=360, h=640):
+    """
+    Generates a wide, ultra-soft elliptical vertical contrast scrim PNG (peak ~30% charcoal
+    behind centered captions, tapering seamlessly to 0% toward frame edges) via stdlib zlib+struct.
+    """
+    cy = 0.47 * h
+    cx = 0.50 * w
+    sy = 0.23 * h
+    sx = 0.62 * w
+    rows = []
+    for y in range(h):
+        dy = (y - cy) / sy
+        vy = math.exp(-0.5 * dy * dy)
+        row = bytearray([0])
+        for x in range(w):
+            dx = (x - cx) / sx
+            v = vy * math.exp(-0.5 * dx * dx)
+            a = max(0, min(255, int(round(78.0 * v))))
+            row.extend((6, 7, 10, a))
+        rows.append(bytes(row))
+
+    def _chunk(tag, data):
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(b"".join(rows), 6))
+        + _chunk(b"IEND", b"")
+    )
+    with open(out_path, "wb") as f:
+        f.write(png)
+    return out_path
 
 
 def strip_audio_tags(text):
@@ -526,6 +625,7 @@ def prepare_poetic_lines(
     scene_windows=None,
     total_duration=None,
     caption_style=None,
+    stanza_splits=None,
 ):
     """
     Prepares FFmpeg drawtext metadata per wrapped line.
@@ -588,12 +688,12 @@ def prepare_poetic_lines(
         total_height = max(line_height, current_y - line_height)
         return line_items, total_height
 
-    # Active centered stanza mode ("whisprs" or "editorial_italic")
-    line_height = 64
+    # Active centered stanza mode ("whisprs" or "editorial_italic") — strictly <=2 lines per beat
+    line_height = 54
     line_items = []
     file_idx = 0
-    wrap_width = 30 if active_style == "whisprs" else 31
-    fontsize = 48 if active_style == "whisprs" else 46
+    wrap_width = 36 if active_style == "whisprs" else 37
+    fontsize = 41 if active_style == "whisprs" else 40
     default_end = float(total_duration) if total_duration else 24.0
 
     for s_idx, stanza in enumerate(stanzas):
@@ -606,38 +706,73 @@ def prepare_poetic_lines(
                 else VO_START_DELAY + (s_idx * 3.0)
             )
             disp_end = (
-                float(sentence_start_times[s_idx + 1]) - 0.12
+                float(sentence_start_times[s_idx + 1]) - 0.10
                 if sentence_start_times and s_idx + 1 < len(sentence_start_times)
                 else default_end
             )
             if s_idx == 0:
                 disp_start = 0.00
 
-        wrapped_all = []
-        for subline in [sl.strip() for sl in stanza.split("\n") if sl.strip()]:
-            wrapped_all.extend(wrap_stanza_lines(subline, width=wrap_width, balance=True))
-        if not wrapped_all:
-            continue
+        beats = split_stanza_subbeats(stanza, max_chars=56)
+        beat_windows = []
+        if len(beats) == 2 and disp_end - disp_start >= 1.5:
+            speech_start = (
+                float(sentence_start_times[s_idx])
+                if sentence_start_times and s_idx < len(sentence_start_times)
+                else disp_start
+            )
+            custom_offset = (
+                stanza_splits[s_idx]
+                if stanza_splits and s_idx < len(stanza_splits) and stanza_splits[s_idx]
+                else None
+            )
+            if custom_offset:
+                mid_t = speech_start + float(custom_offset)
+            else:
+                mid_t = disp_start + (disp_end - disp_start) * beats[0][1]
+            mid_t = max(disp_start + 0.65, min(disp_end - 0.65, mid_t))
+            beat_windows = [
+                (beats[0][0], disp_start, mid_t, s_idx == 0, False),
+                (beats[1][0], mid_t, disp_end, False, s_idx == len(stanzas) - 1),
+            ]
+        else:
+            joined = " ".join(b[0] for b in beats) if len(beats) > 1 else stanza
+            beat_windows = [
+                (joined, disp_start, disp_end, s_idx == 0, s_idx == len(stanzas) - 1)
+            ]
 
-        block_h = len(wrapped_all) * line_height
-        for w_idx, w_line in enumerate(wrapped_all):
-            fname = f"quote_line_{file_idx}.txt"
-            with open(fname, "w", encoding="utf-8", newline="\n") as f:
-                f.write(w_line.strip())
+        for b_text, b_start, b_end, is_hook, is_final in beat_windows:
+            wrapped_all = []
+            for subline in [sl.strip() for sl in b_text.split("\n") if sl.strip()]:
+                wrapped_all.extend(
+                    wrap_stanza_lines(subline, width=wrap_width, balance=True, max_lines=2)
+                )
+            if len(wrapped_all) > 2:
+                wrapped_all = wrap_stanza_lines(
+                    " ".join(wrapped_all), width=wrap_width + 4, balance=True, max_lines=2
+                )
+            if not wrapped_all:
+                continue
 
-            line_items.append({
-                "fname": fname,
-                "rel_y": w_idx * line_height,
-                "block_h": block_h,
-                "align": "center",
-                "fontfile": get_font_for_text(w_line, style=active_style),
-                "fontsize": fontsize,
-                "start_t": round(max(0.0, disp_start), 3),
-                "end_t": round(max(disp_start + 0.40, disp_end), 3),
-                "instant_hook": (s_idx == 0),
-                "is_final_stanza": (s_idx == len(stanzas) - 1),
-            })
-            file_idx += 1
+            block_h = len(wrapped_all) * line_height
+            for w_idx, w_line in enumerate(wrapped_all):
+                fname = f"quote_line_{file_idx}.txt"
+                with open(fname, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(w_line.strip())
+
+                line_items.append({
+                    "fname": fname,
+                    "rel_y": w_idx * line_height,
+                    "block_h": block_h,
+                    "align": "center",
+                    "fontfile": get_font_for_text(w_line, style=active_style),
+                    "fontsize": fontsize,
+                    "start_t": round(max(0.0, b_start), 3),
+                    "end_t": round(max(b_start + 0.40, b_end), 3),
+                    "instant_hook": is_hook,
+                    "is_final_stanza": is_final,
+                })
+                file_idx += 1
 
     return line_items, line_height
 
@@ -667,12 +802,31 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
 
 
 MASTER_EQ_PROFILES = {
+    # Intimate 2 AM close-mic confession profiles (warm proximity low shelf, softer 3 kHz bite, silky roll-off)
+    "intimate_2am": dict(
+        hp=60.0, ls_f=145.0, ls_g=2.0, mid_f=290.0, mid_g=-1.5, mid_q=1.1,
+        pres_f=3000.0, pres_g=-1.3, pres_q=0.9, hs_f=7800.0, hs_g=-1.5,
+        thr=-23.5, ratio=2.4, att=14.0, rel=210.0, gain=2.2, comp_thr=0.08, makeup=1.24,
+        deess="deesser=i=0.18:m=0.36:f=0.50:s=o", lufs=-15.2, lra=6.5,
+    ),
+    "intimate_2am_mid": dict(
+        hp=50.0, ls_f=138.0, ls_g=2.2, mid_f=290.0, mid_g=-1.5, mid_q=1.1,
+        pres_f=2900.0, pres_g=-1.5, pres_q=0.9, hs_f=7600.0, hs_g=-1.6,
+        thr=-23.5, ratio=2.4, att=14.0, rel=210.0, gain=2.2, comp_thr=0.08, makeup=1.24,
+        deess="deesser=i=0.18:m=0.36:f=0.50:s=o", lufs=-15.2, lra=6.5,
+    ),
+    "intimate_2am_baritone": dict(
+        hp=46.0, ls_f=130.0, ls_g=1.8, mid_f=280.0, mid_g=-1.4, mid_q=1.0,
+        pres_f=2800.0, pres_g=-1.5, pres_q=0.9, hs_f=7200.0, hs_g=-1.8,
+        thr=-23.5, ratio=2.3, att=15.0, rel=220.0, gain=2.0, comp_thr=0.08, makeup=1.22,
+        deess="deesser=i=0.18:m=0.36:f=0.50:s=o", lufs=-15.2, lra=6.5,
+    ),
     # Female / bright storytelling (F0 >= 162 Hz): airy clarity + tight sub-rumble cut
     "natural_story": dict(
-        hp=68.0, ls_f=170.0, ls_g=0.5, mid_f=300.0, mid_g=-0.9, mid_q=1.0,
-        pres_f=2800.0, pres_g=0.3, pres_q=0.9, hs_f=8500.0, hs_g=-0.5,
-        thr=-21.0, ratio=1.8, att=22.0, rel=220.0, gain=1.5, comp_thr=0.09, makeup=1.18,
-        deess="deesser=i=0.12:m=0.30:f=0.50:s=o", lufs=-15.5, lra=7.5,
+        hp=68.0, ls_f=160.0, ls_g=1.2, mid_f=300.0, mid_g=-1.1, mid_q=1.0,
+        pres_f=2900.0, pres_g=-0.6, pres_q=0.9, hs_f=8200.0, hs_g=-1.0,
+        thr=-21.5, ratio=2.0, att=18.0, rel=220.0, gain=1.6, comp_thr=0.09, makeup=1.19,
+        deess="deesser=i=0.14:m=0.32:f=0.50:s=o", lufs=-15.4, lra=7.0,
     ),
     # Mid male / warm neutral narrator (128-162 Hz F0): full warmth + gentle top smoothing
     "natural_mid": dict(
@@ -730,7 +884,7 @@ def compute_adaptive_voice_profile(
     selected speaker's vocal register (deep baritone, mid male, or soft female) while
     honoring explicit user overrides.
     """
-    preset = requested_preset if requested_preset in MASTER_EQ_PROFILES else "natural_story"
+    preset = requested_preset if requested_preset in MASTER_EQ_PROFILES else "intimate_2am"
     temp = base_temp
     exag = base_exag
     cfg = base_cfg
@@ -740,29 +894,41 @@ def compute_adaptive_voice_profile(
 
     if ref_f0 and ref_f0 > 0:
         if ref_f0 < 128.0:
-            if requested_preset == "natural_story":
+            if requested_preset == "intimate_2am":
+                preset = "intimate_2am_baritone"
+            elif requested_preset == "natural_story":
                 preset = "warm_baritone"
             if not explicit_temp:
-                temp = 0.45
+                temp = 0.48
             if not explicit_exag:
-                exag = 0.35
+                exag = 0.27
             if not explicit_cfg:
-                cfg = 0.36
+                cfg = 0.30
             buzz_floor_hz = max(52.0, min(70.0, ref_f0 * 0.62))
             jit_cap_st = 0.68
             sub_buzz_grace = 0.12
         elif ref_f0 < 162.0:
-            if requested_preset == "natural_story":
+            if requested_preset == "intimate_2am":
+                preset = "intimate_2am_mid"
+            elif requested_preset == "natural_story":
                 preset = "natural_mid"
             if not explicit_temp:
-                temp = 0.46
+                temp = 0.49
             if not explicit_exag:
-                exag = 0.37
+                exag = 0.28
             if not explicit_cfg:
-                cfg = 0.35
+                cfg = 0.29
             buzz_floor_hz = 70.0
             jit_cap_st = 0.60
             sub_buzz_grace = 0.09
+        else:
+            if requested_preset == "intimate_2am":
+                if not explicit_temp:
+                    temp = 0.49
+                if not explicit_exag:
+                    exag = 0.27
+                if not explicit_cfg:
+                    cfg = 0.28
 
     return dict(
         preset=preset,
@@ -1538,6 +1704,38 @@ def align_stanza_pitch_samples(wav_np, sr, f_ref, f_take):
     return wav_np
 
 
+def find_clause_split_offset(wav_np, sr, target_ratio=0.50):
+    """
+    Finds the quietest RMS energy valley (breath/comma pause) near `target_ratio`
+    inside a spoken stanza clip so two-beat captions flip smoothly on natural phrasing.
+    """
+    audio = np.asarray(wav_np, dtype=np.float32)
+    dur = len(audio) / float(sr)
+    if dur < 1.3 or len(audio) < int(sr * 0.8):
+        return None
+    win = max(64, int(sr * 0.025))
+    hop = max(32, int(sr * 0.010))
+    if len(audio) <= win + hop:
+        return None
+
+    low_t = max(0.28, target_ratio - 0.17) * dur
+    high_t = min(0.76, target_ratio + 0.17) * dur
+    start_idx = max(0, int(low_t * sr))
+    end_idx = min(len(audio) - win, int(high_t * sr))
+    if end_idx <= start_idx + hop:
+        return None
+
+    best_pos = None
+    best_rms = float("inf")
+    for idx in range(start_idx, end_idx, hop):
+        seg = audio[idx: idx + win]
+        rms = float(np.sqrt(np.mean(seg * seg) + 1e-12))
+        if rms < best_rms:
+            best_rms = rms
+            best_pos = idx + win // 2
+    return round(best_pos / float(sr), 3) if best_pos is not None else None
+
+
 def adjust_speed(samples, sr, speed):
     """
     Adjusts speech tempo (0.60x to 1.50x) without changing pitch.
@@ -1629,7 +1827,19 @@ def prepare_tts_text(text):
 # 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR + SPOTIFY PEDALBOARD MASTERING
 # ============================================================================
 
-def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeural", rate="-10%", pitch="-6Hz"):
+def _record_stanza_split(splits_out, raw_stanza_text, wav_np, sr):
+    """Detects and appends the breath/comma split timestamp (or None) for a stanza."""
+    if not raw_stanza_text:
+        splits_out.append(None)
+        return
+    beats = split_stanza_subbeats(raw_stanza_text, max_chars=56)
+    if len(beats) == 2:
+        splits_out.append(find_clause_split_offset(wav_np, sr, target_ratio=beats[0][1]))
+    else:
+        splits_out.append(None)
+
+
+def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeural", rate="-10%", pitch="-6Hz", raw_stanzas=None):
     """
     Generates crystal-clear, zero-vocoder-buzz speech via Microsoft Edge Neural voices,
     preserving stanza pauses and exact caption timestamps.
@@ -1637,6 +1847,8 @@ def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeu
     """
     import edge_tts
 
+    global LAST_STANZA_SPLIT_OFFSETS
+    LAST_STANZA_SPLIT_OFFSETS = []
     sr = 24000
     segments = []
     cumulative_samples = 0
@@ -1666,6 +1878,8 @@ def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeu
         wav_np = trim_take_edges(wav_np, sr)
         wav_np = adjust_speed(wav_np, sr, VOICE_SPEED)
         wav_np = apply_edge_fade(wav_np, sr=sr, fade_ms=25)
+        stanza_raw = raw_stanzas[i] if raw_stanzas and i < len(raw_stanzas) else phrase
+        _record_stanza_split(LAST_STANZA_SPLIT_OFFSETS, stanza_raw, wav_np, sr)
         segments.append(wav_np)
         cumulative_samples += len(wav_np)
         sentence_end_times.append(round(VO_START_DELAY + (cumulative_samples / float(sr)), 2))
@@ -1684,16 +1898,24 @@ def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeu
 
 
 def generate_chatterbox_voiceover(text):
+    global LAST_STANZA_SPLIT_OFFSETS
+    LAST_STANZA_SPLIT_OFFSETS = []
     ensure_assets()
     raw_stanzas = split_stanzas(text)
-    phrases = [prepare_tts_text(join_stanza_lines_for_tts(s)) for s in raw_stanzas]
-    phrases = [p for p in phrases if p]
-
-    if not phrases:
-        phrases = [
+    paired = [
+        (s, prepare_tts_text(join_stanza_lines_for_tts(s)))
+        for s in raw_stanzas
+    ]
+    paired = [(s, p) for s, p in paired if p]
+    if paired:
+        phrase_stanzas = [s for s, _ in paired]
+        phrases = [p for _, p in paired]
+    else:
+        phrase_stanzas = [
             "Peace comes from within.",
             "Do not seek it without."
         ]
+        phrases = list(phrase_stanzas)
 
     if USE_DEFAULT_VOICE and VOICE_MODEL != "standard":
         raise ValueError(
@@ -1718,7 +1940,7 @@ def generate_chatterbox_voiceover(text):
         )
         pitch_arg = "-6Hz" if VOICE_ENGINE == "edge_andrew" else "-8Hz"
         sentence_start_times, sentence_end_times = generate_edge_tts_voiceover(
-            phrases, voice_name=voice_name, rate="-10%", pitch=pitch_arg
+            phrases, voice_name=voice_name, rate="-10%", pitch=pitch_arg, raw_stanzas=phrase_stanzas
         )
         raw_generated = (
             os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000
@@ -1900,6 +2122,7 @@ def generate_chatterbox_voiceover(text):
                 best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
                 best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
                 best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=25)
+                _record_stanza_split(LAST_STANZA_SPLIT_OFFSETS, phrase_stanzas[i], best_wav, sr)
                 segments.append(best_wav)
                 cumulative_samples += len(best_wav)
                 sentence_end_times.append(round(VO_START_DELAY + (cumulative_samples / float(sr)), 2))
@@ -2167,7 +2390,7 @@ def parse_requested_scene_names(payload_obj=None, search_kw=None):
                 out.append(s)
 
     if not out:
-        for k in range(1, 9):
+        for k in range(1, 21):
             v = str(p_obj.get(f"scene_{k}") or "").strip()
             if v:
                 out.append(v)
@@ -2739,12 +2962,12 @@ def build_animated_scene_filter(
     scene_idx=0,
     pts_mult=1.0,
     motion_enabled=True,
-    motion_zoom=0.06,
+    motion_zoom=0.022,
     is_image=False,
 ):
     """
-    Builds per-scene normalization + subtle Ken Burns zoom/drift animation (`zoompan d=1`)
-    alternating gently across clips so backgrounds stay alive without edge clamping or jitter.
+    Builds per-scene normalization + ultra-slow bidirectional camera breathing/float (`zoompan d=1`)
+    so shots ease gently out and back rather than pushing continuously in one direction.
     """
     pts_prefix = "" if is_image else f"setpts={pts_mult:.4f}*(PTS-STARTPTS),"
     if not motion_enabled or motion_zoom <= 0.005:
@@ -2755,35 +2978,28 @@ def build_animated_scene_filter(
             f"trim=duration={seg_dur:.3f},setpts=PTS-STARTPTS[sv{input_idx}]"
         )
 
-    dz = max(0.02, min(0.14, float(motion_zoom)))
+    dz = max(0.010, min(0.045, float(motion_zoom)))
     n_frames = max(15, int(round(seg_dur * 30.0)))
-    prog = f"(on/{n_frames})"
-    mode = scene_idx % 6
+    breathe = f"(0.5*(1-cos(2*PI*on/{n_frames})))"
+    sway = f"sin(2*PI*on/{n_frames})"
+    mode = scene_idx % 4
 
-    if mode == 0:  # drift_down_push
-        z_expr = f"1.02+{dz:.3f}*{prog}"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = f"(ih-ih/zoom)*(0.20+0.60*{prog})"
-    elif mode == 1:  # pull_out
-        z_expr = f"{1.01 + dz:.3f}-{dz:.3f}*{prog}"
+    if mode == 0:  # slow breathe in then gently back out
+        z_expr = f"1.012+{dz:.3f}*{breathe}"
         x_expr = "iw/2-(iw/zoom/2)"
         y_expr = "ih/2-(ih/zoom/2)"
-    elif mode == 2:  # pan_right_push
-        z_expr = f"1.02+{dz:.3f}*{prog}"
-        x_expr = f"(iw-iw/zoom)*(0.20+0.60*{prog})"
+    elif mode == 1:  # slow subtle sway right then back left + micro breath
+        z_expr = f"1.016+{dz*0.5:.3f}*{breathe}"
+        x_expr = f"(iw-iw/zoom)*(0.5+0.14*{sway})"
         y_expr = "ih/2-(ih/zoom/2)"
-    elif mode == 3:  # drift_up_pull
-        z_expr = f"{1.02 + dz:.3f}-{dz:.3f}*{prog}"
-        x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = f"(ih-ih/zoom)*(0.80-0.60*{prog})"
-    elif mode == 4:  # pan_left_push
-        z_expr = f"1.02+{dz:.3f}*{prog}"
-        x_expr = f"(iw-iw/zoom)*(0.80-0.60*{prog})"
-        y_expr = "ih/2-(ih/zoom/2)"
-    else:  # push_in
-        z_expr = f"1.00+{dz:.3f}*{prog}"
+    elif mode == 2:  # slow breathe out then gently back in
+        z_expr = f"{1.012 + dz:.3f}-{dz:.3f}*{breathe}"
         x_expr = "iw/2-(iw/zoom/2)"
         y_expr = "ih/2-(ih/zoom/2)"
+    else:  # slow subtle float up then back down + micro breath
+        z_expr = f"1.016+{dz*0.5:.3f}*{breathe}"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = f"(ih-ih/zoom)*(0.5-0.14*{sway})"
 
     return (
         f"[{input_idx}:v]{pts_prefix}fps=30,"
@@ -2802,6 +3018,7 @@ def render_ffmpeg(
     sentence_start_times,
     scene_clips=None,
     scene_windows=None,
+    stanza_splits=None,
 ):
     active_style = (CAPTION_STYLE or "whisprs").strip().lower()
     windows = scene_windows or compute_scene_windows(
@@ -2819,6 +3036,7 @@ def render_ffmpeg(
         scene_windows=windows,
         total_duration=total_duration,
         caption_style=active_style,
+        stanza_splits=stanza_splits,
     )
 
     audio_fade_start = max(total_duration - AUDIO_FADE_DURATION, total_duration - 2.0)
@@ -2923,15 +3141,15 @@ def render_ffmpeg(
                     f"if(lt(t,{fade_out_start:.3f}),1,"
                     f"if(lt(t,{end_t:.3f}),({end_t:.3f}-t)/{fo:.3f},0))))"
                 )
-            y_offset = f"(h-{item['block_h']})/2-35+{item['rel_y']}"
+            y_offset = f"(h-{item['block_h']})/2-28+{item['rel_y']}"
             drawtext_chain.append(
                 f"drawtext=fontfile={font_clean}:"
                 f"textfile={item['fname']}:expansion=none:"
                 f"text_shaping=1:"
-                f"fontcolor=#F8F6F0:"
-                f"fontsize={item.get('fontsize', 50)}:"
-                f"borderw=2.2:bordercolor=black@0.72:"
-                f"shadowcolor=black@0.85:shadowx=2:shadowy=3:"
+                f"fontcolor=#F6F2E9:"
+                f"fontsize={item.get('fontsize', 41)}:"
+                f"borderw=2.0:bordercolor=black@0.78:"
+                f"shadowcolor=black@0.90:shadowx=0:shadowy=3:"
                 f"x=(w-text_w)/2:"
                 f"y={y_offset}:"
                 f"enable='between(t,{start_t:.3f},{end_t:.3f})':"
@@ -2958,6 +3176,7 @@ def render_ffmpeg(
 
     drawtext_filters_str = ",".join(drawtext_chain)
 
+    scrim_path = None
     if active_style == "legacy_stacked":
         grade_chain = (
             f"eq=brightness=-0.05:contrast=1.08:saturation=0.82,"
@@ -2967,29 +3186,40 @@ def render_ffmpeg(
             f"vignette=PI/4,"
             f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.52:t=fill"
         )
+        video_chain = (
+            f"{';'.join(seg_filters)};"
+            f"{concat_stage},"
+            f"{grade_chain},"
+            f"{drawtext_filters_str},"
+            f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
+        )
     else:
+        scrim_path = write_center_scrim_png("center_scrim.png")
+        scrim_idx = n_clips + 3
         grade_chain = (
-            f"eq=brightness='-0.02+0.012*sin(2*PI*t/3.0)':contrast=1.08:saturation=1.05:eval=frame,"
-            f"colorbalance=rs=-0.015:bs=0.025:rh=0.03:gh=0.012:bh=-0.02,"
+            f"eq=brightness='-0.025+0.007*sin(2*PI*t/4.0)':contrast=1.06:saturation=0.82:eval=frame,"
+            f"colorbalance=rs=-0.015:gs=-0.005:bs=0.022:rm=0.020:gm=0.006:bm=-0.022:rh=0.042:gh=0.020:bh=-0.038,"
             f"format=yuv420p,"
-            f"noise=c0s=6:c0f=t+u,"
-            f"vignette=PI/4.5,"
-            f"drawbox=x=0:y=0:w=iw:h=ih:color=black@0.12:t=fill"
+            f"noise=c0s=5:c0f=t+u,"
+            f"vignette=PI/4.2"
+        )
+        video_chain = (
+            f"{';'.join(seg_filters)};"
+            f"{concat_stage},"
+            f"{grade_chain}[graded];"
+            f"[{scrim_idx}:v]scale=1080:1920:flags=bilinear,format=rgba[scrim];"
+            f"[graded][scrim]overlay=0:0:eof_action=repeat,"
+            f"{drawtext_filters_str},"
+            f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
         )
 
-    v_filter = (
-        f"{';'.join(seg_filters)};"
-        f"{concat_stage},"
-        f"{grade_chain},"
-        f"{drawtext_filters_str},"
-        f"fade=t=out:st={video_fade_start:.2f}:d={VIDEO_FADE_DURATION}[v]"
-    )
+    v_filter = video_chain
 
     piano_idx = n_clips
     asmr_idx = n_clips + 1
     voice_idx = n_clips + 2
 
-    # Warm pad pillow (+2.5 dB @ 150 Hz) + speech pocket + breathing sidechain + -14.2 LUFS master
+    # Warm pad pillow (+2.5 dB @ 150 Hz) + speech pocket + subtle breathing ducking + -14.2 LUFS master
     a_filter = (
         f"[{voice_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
@@ -3002,7 +3232,7 @@ def render_ffmpeg(
         f"lowpass=f=4200,"
         f"extrastereo=m=1.25,"
         f"volume={PIANO_VOLUME:.2f}[piano_eq];"
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.022:ratio=2.4:attack=35:release=360:makeup=1[piano_ducked];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.014:ratio=3.2:attack=45:release=320:knee=4:makeup=1:mix=0.72[piano_ducked];"
         f"[{asmr_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
         f"volume={ASMR_VOLUME:.3f}[asmr_soft];"
@@ -3026,6 +3256,10 @@ def render_ffmpeg(
         "-ss", f"{piano_start:.2f}", "-stream_loop", "-1", "-i", piano_file,
         "-stream_loop", "-1", "-i", "asmr.mp3",
         "-i", "voice.mp3",
+    ])
+    if scrim_path:
+        cmd.extend(["-i", scrim_path])
+    cmd.extend([
         "-filter_complex_script", "filter_graph.txt",
         "-map", "[v]", "-map", "[a]",
         "-t", f"{total_duration:.2f}",
@@ -3208,6 +3442,7 @@ def main():
         sentence_start_times,
         scene_clips=scene_clips,
         scene_windows=scene_windows,
+        stanza_splits=LAST_STANZA_SPLIT_OFFSETS,
     )
 
     print("\nSTEP 6: Uploading final video...")
