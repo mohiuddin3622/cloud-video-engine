@@ -21,16 +21,17 @@ on:
           - "1"
         default: "0"
       pedalboard_preset:
-        description: "Spotify Pedalboard vocal mastering (natural_story auto-adapts per voice pitch)"
+        description: "Spotify Pedalboard vocal mastering (intimate_2am = warm close-mic 2 AM confession per pitch)"
         type: choice
         options:
+          - "intimate_2am"
           - "natural_story"
           - "warm_baritone"
           - "calm_whisper"
           - "warm_calm"
           - "whisper_intimate"
           - "warm_broadcast"
-        default: "natural_story"
+        default: "intimate_2am"
       voice_selection:
         description: "Multi-voice selection when multiple valid refs exist (rotate = next per video)"
         type: choice
@@ -65,11 +66,11 @@ jobs:
     timeout-minutes: 90
 
     # Shared across Step 11 (reference check) and Step 12 (render).
-    # Automated Google Sheets runs default to cloned voice ('chatterbox' + '0') + 'natural_story'.
+    # Automated Google Sheets runs default to cloned voice ('chatterbox' + '0') + 'intimate_2am'.
     env:
       VOICE_ENGINE: ${{ inputs.voice_engine || 'chatterbox' }}
       USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
-      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'natural_story' }}
+      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'intimate_2am' }}
       VOICE_SELECTION_MODE: ${{ inputs.voice_selection || 'rotate' }}
       # Optional explicit path (e.g. "voices/neelam.wav"); leave blank for automatic pool selection
       VOICE_REFERENCE_FILE: ${{ inputs.voice_reference_file || '' }}
@@ -201,7 +202,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           UPLOAD_PROVIDER: "auto"
           GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
-          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID || '15oqmUvPcTdV0BDcA_wi3hDh6te9YXVCD' }}
           GDRIVE_WEBAPP_URL: ${{ secrets.GDRIVE_WEBAPP_URL }}
           SCENE_BASE_URL: ${{ secrets.SCENE_BASE_URL }}
           WATERMARK_TEXT: ${{ inputs.watermark_text || secrets.WATERMARK_TEXT || '' }}
@@ -216,9 +217,9 @@ jobs:
           HF_HUB_DISABLE_TELEMETRY: "1"
 
           # CHATTERBOX STANDARD (VOICE_REFERENCE_FILE inherited from job env above)
-          # Blank values inherit render_cloud.py's natural_story defaults:
-          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.46, exag 0.38, cfg 0.34, speed 1.00
-          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 1.00
+          # Blank values inherit render_cloud.py's intimate_2am defaults:
+          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.49, exag 0.27-0.28, cfg 0.28-0.30, speed 1.06
+          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 1.06
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
           VOICE_EXAGGERATION: ""
@@ -228,19 +229,19 @@ jobs:
           VOICE_REPORT: "1"
           ALLOW_VOICE_FALLBACK: "0"
 
-          # PACING, BACKGROUND MOTION, PITCH, MIX & SPECTRAL MATCHING (matched to ~18-24s Reels flow)
-          VOICE_SPEED: "1.00"
-          VO_START_DELAY: "0.22"
-          STANZA_PAUSE_SEC: "0.48"
-          FINAL_PAUSE_SEC: "0.65"
-          EXTRA_TAIL_SECONDS: "1.45"
-          AUDIO_FADE_DURATION: "1.15"
+          # PACING, SLOW BIDIRECTIONAL MOTION, PITCH, MIX & SPECTRAL MATCHING (2 AM intimate cadence)
+          VOICE_SPEED: "1.06"
+          VO_START_DELAY: "0.14"
+          STANZA_PAUSE_SEC: "0.30"
+          FINAL_PAUSE_SEC: "0.46"
+          EXTRA_TAIL_SECONDS: "0.95"
+          AUDIO_FADE_DURATION: "0.85"
           BG_ANIMATION: "1"
-          BG_MOTION_ZOOM: "0.06"
+          BG_MOTION_ZOOM: "0.022"
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.35"
           PITCH_MATCH_STRENGTH: "0.45"
-          PIANO_VOLUME: "0.25"
+          PIANO_VOLUME: "0.26"
           ASMR_VOLUME: "0.012"
 
           # SPOTIFY PEDALBOARD MASTERING (PEDALBOARD_PRESET inherited from job env above)
