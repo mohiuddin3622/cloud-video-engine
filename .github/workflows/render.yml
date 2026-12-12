@@ -43,6 +43,18 @@ on:
         description: "Optional specific voice file (e.g. voices/calm_man.wav); blank = auto-select"
         type: string
         default: ""
+      caption_style:
+        description: "Visual/caption preset (whisprs = centered active handwritten lines + warm film look)"
+        type: choice
+        options:
+          - "whisprs"
+          - "editorial_italic"
+          - "legacy_stacked"
+        default: "whisprs"
+      watermark_text:
+        description: "Optional centered bottom handle watermark (e.g. @YourHandle); blank = none"
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -61,6 +73,7 @@ jobs:
       VOICE_SELECTION_MODE: ${{ inputs.voice_selection || 'rotate' }}
       # Optional explicit path (e.g. "voices/neelam.wav"); leave blank for automatic pool selection
       VOICE_REFERENCE_FILE: ${{ inputs.voice_reference_file || '' }}
+      CAPTION_STYLE: ${{ inputs.caption_style || 'whisprs' }}
       GITHUB_RUN_NUMBER: ${{ github.run_number }}
       GITHUB_RUN_ID: ${{ github.run_id }}
 
@@ -129,10 +142,19 @@ jobs:
 
       - name: Install Video, Upload, and Mastering Dependencies
         run: |
-          python -m pip install requests cloudinary edge-tts pedalboard
+          python -m pip install requests cloudinary edge-tts pedalboard google-auth
 
-      - name: Download Poetry Serif Fonts
+      - name: Download Caption, Serif, and Watermark Fonts
         run: |
+          curl -fL \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/kalam/Kalam-Regular.ttf" \
+            -o Kalam.ttf
+          curl -fL \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Italic.ttf" \
+            -o CrimsonItalic.ttf
+          curl -fL \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/dancingscript/DancingScript%5Bwght%5D.ttf" \
+            -o DancingScript.ttf
           curl -fL \
             "https://raw.githubusercontent.com/google/fonts/main/ofl/crimsontext/CrimsonText-Regular.ttf" \
             -o PoetrySerif.ttf
@@ -174,10 +196,15 @@ jobs:
 
       - name: Run Video Render and Upload
         env:
-          # UPLOAD & API KEYS
+          # UPLOAD, DRIVE SCENES & API KEYS
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           UPLOAD_PROVIDER: "auto"
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          GDRIVE_WEBAPP_URL: ${{ secrets.GDRIVE_WEBAPP_URL }}
+          SCENE_BASE_URL: ${{ secrets.SCENE_BASE_URL }}
+          WATERMARK_TEXT: ${{ inputs.watermark_text || secrets.WATERMARK_TEXT || '' }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
           CLOUDINARY_URL: ${{ secrets.CLOUDINARY_URL }}
@@ -201,15 +228,20 @@ jobs:
           VOICE_REPORT: "1"
           ALLOW_VOICE_FALLBACK: "0"
 
-          # PACING, PITCH, MIX & SPECTRAL MATCHING
+          # PACING, BACKGROUND MOTION, PITCH, MIX & SPECTRAL MATCHING (matched to ~18-24s Reels flow)
           VOICE_SPEED: "1.00"
-          STANZA_PAUSE_SEC: "0.85"
-          FINAL_PAUSE_SEC: "1.05"
+          VO_START_DELAY: "0.22"
+          STANZA_PAUSE_SEC: "0.48"
+          FINAL_PAUSE_SEC: "0.65"
+          EXTRA_TAIL_SECONDS: "1.45"
+          AUDIO_FADE_DURATION: "1.15"
+          BG_ANIMATION: "1"
+          BG_MOTION_ZOOM: "0.06"
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.35"
           PITCH_MATCH_STRENGTH: "0.45"
-          PIANO_VOLUME: "0.24"
-          ASMR_VOLUME: "0.015"
+          PIANO_VOLUME: "0.25"
+          ASMR_VOLUME: "0.012"
 
           # SPOTIFY PEDALBOARD MASTERING (PEDALBOARD_PRESET inherited from job env above)
           USE_PEDALBOARD: "1"
