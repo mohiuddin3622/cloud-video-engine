@@ -138,10 +138,10 @@ _EXPLICIT_VOICE_TEMP = os.environ.get("VOICE_TEMPERATURE", "").strip() != ""
 _EXPLICIT_VOICE_EXAG = os.environ.get("VOICE_EXAGGERATION", "").strip() != ""
 _EXPLICIT_VOICE_CFG = os.environ.get("VOICE_CFG_WEIGHT", "").strip() != ""
 
-# Anti-robotic Chatterbox defaults tuned for intimate 2 AM soft confession storytelling
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.49)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.28)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.29)
+# Anti-robotic Chatterbox defaults tuned for calm, soft whisper storytelling
+VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.45)
+VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.22)
+VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.25)
 
 # Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
@@ -149,12 +149,12 @@ VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
 # Fail-fast by default: 0 = never silently post Edge-TTS if Chatterbox fails
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
-DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "female").strip().lower()
+DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "male").strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
 
 # Spotify Pedalboard vocal mastering controls
 USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
-# Options: "intimate_2am" (default), "natural_story", "warm_baritone", "calm_whisper", "warm_calm", "whisper_intimate", "warm_broadcast"
+# Options: "intimate_2am" (default), "calm_whisper", "natural_story", "warm_baritone", "warm_calm", "whisper_intimate", "warm_broadcast"
 PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "intimate_2am").strip().lower()
 
 
@@ -198,9 +198,9 @@ LEGACY_REFERENCE_CANDIDATES = [
 # ============================================================================
 
 # Supports 0.60x (slower) up to 1.50x (faster) without pitch shift
-VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 1.06)))
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.30)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.46)
+VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 0.96)))
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.38)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.56)
 
 # Gentle 1-octave spectral match + high-frequency boost guard
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.35)
@@ -210,12 +210,12 @@ SPECTRAL_MATCH_HF_MAX_BOOST_DB = 2.0
 PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.45)))
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
-# Studio Video & Audio Mix Timing (tighter intimate Reels retention pacing)
-VO_START_DELAY = _env_float("VO_START_DELAY", 0.14)
-EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 0.95)
-AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 0.85)
+# Studio Video & Audio Mix Timing (calm breathing pauses + 1.35s hold)
+VO_START_DELAY = _env_float("VO_START_DELAY", 0.16)
+EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 1.35)
+AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 1.15)
 VIDEO_FADE_DURATION = _env_float("VIDEO_FADE_DURATION", 0.35)
-PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.26)))
+PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.28)))
 ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.012)))
 
 # Typography, Background Animation & Visual Grade: "whisprs" (default), "editorial_italic", or "legacy_stacked"
@@ -228,7 +228,7 @@ WATERMARK_TEXT = (
     or str(payload.get("watermark") or "").strip()
 )
 BG_ANIMATION = os.environ.get("BG_ANIMATION", "1").strip() != "0"
-BG_MOTION_ZOOM = max(0.0, min(0.05, _env_float("BG_MOTION_ZOOM", 0.022)))
+BG_MOTION_ZOOM = max(0.0, min(0.05, _env_float("BG_MOTION_ZOOM", 0.030)))
 LAST_STANZA_SPLIT_OFFSETS = []
 
 # Google Drive / External Per-Line Scene Hosting
@@ -275,6 +275,13 @@ PARALINGUISTIC_TAG_RE = re.compile(
 # ============================================================================
 
 FONT_DOWNLOAD_SPECS = [
+    (
+        "KalamBold.ttf",
+        [
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/kalam/Kalam-Bold.ttf",
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/kalam/Kalam-Regular.ttf",
+        ],
+    ),
     (
         "Kalam.ttf",
         [
@@ -364,9 +371,11 @@ def get_font_for_text(line_text, style=None):
         ]
     else:
         candidates = [
+            "KalamBold.ttf",
             "Kalam.ttf",
             "CrimsonItalic.ttf",
             "PoetrySerif.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
         ]
@@ -415,8 +424,8 @@ def wrap_stanza_lines(raw_line, width=28, balance=False, max_lines=None):
                 out_lines.extend(textwrap.wrap(p, width=width))
         return out_lines
 
-    if balance and len(raw_line) > width and len(raw_line) <= 84:
-        max_try = min(max(width + 10, 44), len(raw_line))
+    if balance and len(raw_line) > width and len(raw_line) <= 72:
+        max_try = min(max(width + 4, 34), len(raw_line))
         min_second = max(8, len(raw_line) // 4)
         for cand_w in range(max(width, len(raw_line) // 2 + 2), max_try + 1):
             wrapped = textwrap.wrap(raw_line, width=cand_w)
@@ -425,7 +434,7 @@ def wrap_stanza_lines(raw_line, width=28, balance=False, max_lines=None):
 
     wrapped = textwrap.wrap(raw_line, width=width)
     if max_lines == 2 and len(wrapped) > 2:
-        for wider in range(width + 2, 52, 2):
+        for wider in range(width + 2, 38, 2):
             cand = textwrap.wrap(raw_line, width=wider)
             if len(cand) <= 2:
                 return cand
@@ -440,10 +449,10 @@ def wrap_stanza_lines(raw_line, width=28, balance=False, max_lines=None):
     return wrapped
 
 
-def split_stanza_subbeats(stanza, max_chars=56):
+def split_stanza_subbeats(stanza, max_chars=48):
     """
     Splits a longer stanza (>max_chars) cleanly along a natural comma/semicolon pause
-    (or balanced middle boundary) into 2 visual caption beats so each beat stays <=2 lines.
+    (or balanced middle boundary) into 2 visual caption beats so large bold text stays <=2 lines.
     Returns list of (subtext, char_share_fraction).
     """
     clean = re.sub(r'\s+', ' ', (stanza or "").replace("\n", " ")).strip()
@@ -456,7 +465,7 @@ def split_stanza_subbeats(stanza, max_chars=56):
     for m in re.finditer(r'[,;:]\s+', clean):
         idx = m.end()
         frac = idx / float(n)
-        if 0.28 <= frac <= 0.76:
+        if 0.25 <= frac <= 0.78:
             candidates.append((abs(idx - target), idx))
     if candidates:
         split_at = min(candidates)[1]
@@ -464,7 +473,7 @@ def split_stanza_subbeats(stanza, max_chars=56):
         space_cands = [
             (abs(m.start() - target), m.end())
             for m in re.finditer(r'\s+', clean)
-            if 0.34 <= (m.start() / float(n)) <= 0.68
+            if 0.32 <= (m.start() / float(n)) <= 0.70
         ]
         if not space_cands:
             return [(stanza, 1.0)]
@@ -472,7 +481,7 @@ def split_stanza_subbeats(stanza, max_chars=56):
 
     left = clean[:split_at].strip()
     right = clean[split_at:].strip()
-    if len(left) < 12 or len(right) < 12:
+    if len(left) < 10 or len(right) < 10:
         return [(stanza, 1.0)]
 
     total = max(len(left) + len(right), 1)
@@ -481,12 +490,12 @@ def split_stanza_subbeats(stanza, max_chars=56):
 
 def write_center_scrim_png(out_path="center_scrim.png", w=360, h=640):
     """
-    Generates a wide, ultra-soft elliptical vertical contrast scrim PNG (peak ~30% charcoal
-    behind centered captions, tapering seamlessly to 0% toward frame edges) via stdlib zlib+struct.
+    Generates a soft elliptical contrast scrim PNG aligned with the y=59% caption anchor
+    (peak ~35% dark charcoal behind centered captions, feathering smoothly to 0% toward edges).
     """
-    cy = 0.47 * h
+    cy = 0.59 * h
     cx = 0.50 * w
-    sy = 0.23 * h
+    sy = 0.21 * h
     sx = 0.62 * w
     rows = []
     for y in range(h):
@@ -496,7 +505,7 @@ def write_center_scrim_png(out_path="center_scrim.png", w=360, h=640):
         for x in range(w):
             dx = (x - cx) / sx
             v = vy * math.exp(-0.5 * dx * dx)
-            a = max(0, min(255, int(round(78.0 * v))))
+            a = max(0, min(255, int(round(88.0 * v))))
             row.extend((6, 7, 10, a))
         rows.append(bytes(row))
 
@@ -688,12 +697,12 @@ def prepare_poetic_lines(
         total_height = max(line_height, current_y - line_height)
         return line_items, total_height
 
-    # Active centered stanza mode ("whisprs" or "editorial_italic") — strictly <=2 lines per beat
-    line_height = 54
+    # Active bold centered stanza mode ("whisprs" or "editorial_italic") — large bold <=2 lines per beat
+    line_height = 66
     line_items = []
     file_idx = 0
-    wrap_width = 36 if active_style == "whisprs" else 37
-    fontsize = 41 if active_style == "whisprs" else 40
+    wrap_width = 30 if active_style == "whisprs" else 31
+    fontsize = 52 if active_style == "whisprs" else 50
     default_end = float(total_duration) if total_duration else 24.0
 
     for s_idx, stanza in enumerate(stanzas):
@@ -713,9 +722,9 @@ def prepare_poetic_lines(
             if s_idx == 0:
                 disp_start = 0.00
 
-        beats = split_stanza_subbeats(stanza, max_chars=56)
+        beats = split_stanza_subbeats(stanza, max_chars=48)
         beat_windows = []
-        if len(beats) == 2 and disp_end - disp_start >= 1.5:
+        if len(beats) == 2 and disp_end - disp_start >= 1.3:
             speech_start = (
                 float(sentence_start_times[s_idx])
                 if sentence_start_times and s_idx < len(sentence_start_times)
@@ -730,15 +739,16 @@ def prepare_poetic_lines(
                 mid_t = speech_start + float(custom_offset)
             else:
                 mid_t = disp_start + (disp_end - disp_start) * beats[0][1]
-            mid_t = max(disp_start + 0.65, min(disp_end - 0.65, mid_t))
+            mid_t = max(disp_start + 0.55, min(disp_end - 0.55, mid_t))
+            beat1_end = max(disp_start + 0.45, mid_t - 0.04)
             beat_windows = [
-                (beats[0][0], disp_start, mid_t, s_idx == 0, False),
+                (beats[0][0], disp_start, beat1_end, (s_idx == 0), False),
                 (beats[1][0], mid_t, disp_end, False, s_idx == len(stanzas) - 1),
             ]
         else:
             joined = " ".join(b[0] for b in beats) if len(beats) > 1 else stanza
             beat_windows = [
-                (joined, disp_start, disp_end, s_idx == 0, s_idx == len(stanzas) - 1)
+                (joined, disp_start, disp_end, (s_idx == 0), s_idx == len(stanzas) - 1)
             ]
 
         for b_text, b_start, b_end, is_hook, is_final in beat_windows:
@@ -754,7 +764,14 @@ def prepare_poetic_lines(
             if not wrapped_all:
                 continue
 
-            block_h = len(wrapped_all) * line_height
+            longest_line = max(len(ln.strip()) for ln in wrapped_all)
+            beat_fs = (
+                fontsize
+                if longest_line <= 34
+                else max(38, int(round(fontsize * 34.0 / float(longest_line))))
+            )
+            beat_lh = int(round(beat_fs * 1.27))
+            block_h = len(wrapped_all) * beat_lh
             for w_idx, w_line in enumerate(wrapped_all):
                 fname = f"quote_line_{file_idx}.txt"
                 with open(fname, "w", encoding="utf-8", newline="\n") as f:
@@ -762,11 +779,11 @@ def prepare_poetic_lines(
 
                 line_items.append({
                     "fname": fname,
-                    "rel_y": w_idx * line_height,
+                    "rel_y": w_idx * beat_lh,
                     "block_h": block_h,
                     "align": "center",
                     "fontfile": get_font_for_text(w_line, style=active_style),
-                    "fontsize": fontsize,
+                    "fontsize": beat_fs,
                     "start_t": round(max(0.0, b_start), 3),
                     "end_t": round(max(b_start + 0.40, b_end), 3),
                     "instant_hook": is_hook,
@@ -802,24 +819,24 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
 
 
 MASTER_EQ_PROFILES = {
-    # Intimate 2 AM close-mic confession profiles (warm proximity low shelf, softer 3 kHz bite, silky roll-off)
+    # Calm soft whisper close-mic profiles (warm low-mid pillow, heavily smoothed 2.7 kHz bite, silky roll-off)
     "intimate_2am": dict(
-        hp=60.0, ls_f=145.0, ls_g=2.0, mid_f=290.0, mid_g=-1.5, mid_q=1.1,
-        pres_f=3000.0, pres_g=-1.3, pres_q=0.9, hs_f=7800.0, hs_g=-1.5,
-        thr=-23.5, ratio=2.4, att=14.0, rel=210.0, gain=2.2, comp_thr=0.08, makeup=1.24,
-        deess="deesser=i=0.18:m=0.36:f=0.50:s=o", lufs=-15.2, lra=6.5,
+        hp=60.0, ls_f=140.0, ls_g=2.4, mid_f=285.0, mid_g=-1.8, mid_q=1.1,
+        pres_f=2700.0, pres_g=-2.2, pres_q=0.9, hs_f=7200.0, hs_g=-1.8,
+        thr=-24.0, ratio=2.5, att=12.0, rel=200.0, gain=2.2, comp_thr=0.08, makeup=1.24,
+        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
     ),
     "intimate_2am_mid": dict(
-        hp=50.0, ls_f=138.0, ls_g=2.2, mid_f=290.0, mid_g=-1.5, mid_q=1.1,
-        pres_f=2900.0, pres_g=-1.5, pres_q=0.9, hs_f=7600.0, hs_g=-1.6,
-        thr=-23.5, ratio=2.4, att=14.0, rel=210.0, gain=2.2, comp_thr=0.08, makeup=1.24,
-        deess="deesser=i=0.18:m=0.36:f=0.50:s=o", lufs=-15.2, lra=6.5,
+        hp=50.0, ls_f=135.0, ls_g=2.5, mid_f=285.0, mid_g=-1.8, mid_q=1.1,
+        pres_f=2700.0, pres_g=-2.2, pres_q=0.9, hs_f=7200.0, hs_g=-1.8,
+        thr=-24.0, ratio=2.5, att=12.0, rel=200.0, gain=2.2, comp_thr=0.08, makeup=1.24,
+        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
     ),
     "intimate_2am_baritone": dict(
-        hp=46.0, ls_f=130.0, ls_g=1.8, mid_f=280.0, mid_g=-1.4, mid_q=1.0,
-        pres_f=2800.0, pres_g=-1.5, pres_q=0.9, hs_f=7200.0, hs_g=-1.8,
-        thr=-23.5, ratio=2.3, att=15.0, rel=220.0, gain=2.0, comp_thr=0.08, makeup=1.22,
-        deess="deesser=i=0.18:m=0.36:f=0.50:s=o", lufs=-15.2, lra=6.5,
+        hp=46.0, ls_f=128.0, ls_g=2.0, mid_f=275.0, mid_g=-1.6, mid_q=1.0,
+        pres_f=2650.0, pres_g=-2.2, pres_q=0.9, hs_f=7000.0, hs_g=-2.0,
+        thr=-24.0, ratio=2.4, att=14.0, rel=210.0, gain=2.0, comp_thr=0.08, makeup=1.22,
+        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
     ),
     # Female / bright storytelling (F0 >= 162 Hz): airy clarity + tight sub-rumble cut
     "natural_story": dict(
@@ -899,11 +916,11 @@ def compute_adaptive_voice_profile(
             elif requested_preset == "natural_story":
                 preset = "warm_baritone"
             if not explicit_temp:
-                temp = 0.48
+                temp = 0.44
             if not explicit_exag:
-                exag = 0.27
+                exag = 0.21
             if not explicit_cfg:
-                cfg = 0.30
+                cfg = 0.25
             buzz_floor_hz = max(52.0, min(70.0, ref_f0 * 0.62))
             jit_cap_st = 0.68
             sub_buzz_grace = 0.12
@@ -913,22 +930,22 @@ def compute_adaptive_voice_profile(
             elif requested_preset == "natural_story":
                 preset = "natural_mid"
             if not explicit_temp:
-                temp = 0.49
+                temp = 0.45
             if not explicit_exag:
-                exag = 0.28
+                exag = 0.22
             if not explicit_cfg:
-                cfg = 0.29
+                cfg = 0.25
             buzz_floor_hz = 70.0
             jit_cap_st = 0.60
             sub_buzz_grace = 0.09
         else:
             if requested_preset == "intimate_2am":
                 if not explicit_temp:
-                    temp = 0.49
+                    temp = 0.45
                 if not explicit_exag:
-                    exag = 0.27
+                    exag = 0.22
                 if not explicit_cfg:
-                    cfg = 0.28
+                    cfg = 0.25
 
     return dict(
         preset=preset,
@@ -1119,8 +1136,17 @@ def validate_reference_audio(path):
     return True, info
 
 
+WHISPER_EXCLUDED_TOKENS = ("coach", "fm_male", "ruth_golding", "bright")
+WHISPER_PREFERRED_ORDER = (
+    "voice_06_meditations_gentle_male.wav",
+    "voice_07_mark_smith_velvet_male.wav",
+    "voice_02_david_clarke_british_male.wav",
+    "voice_ref.wav",
+)
+
+
 def list_valid_reference_files():
-    """Returns validated voice reference files, skipping corrupt, silent, or <5.5s clips."""
+    """Returns validated voice reference files; filters/orders calm whisper voices when using whisper presets."""
     candidates = discover_reference_candidates(include_legacy=False)
     valid = []
     for path in candidates:
@@ -1129,6 +1155,17 @@ def list_valid_reference_files():
             valid.append(path)
         else:
             print(f"WARNING: Skipping invalid voice reference '{path}': {info}")
+
+    if valid and not VOICE_REFERENCE_FILE and PEDALBOARD_PRESET in ("intimate_2am", "calm_whisper", "whisper_intimate"):
+        calm_only = [
+            p for p in valid
+            if not any(tok in os.path.basename(p).lower() for tok in WHISPER_EXCLUDED_TOKENS)
+            and os.path.basename(p).lower() != "voice_ref.wav"
+        ]
+        if calm_only:
+            order_map = {name: idx for idx, name in enumerate(WHISPER_PREFERRED_ORDER)}
+            calm_only.sort(key=lambda p: (order_map.get(os.path.basename(p).lower(), 99), p.lower()))
+            return calm_only
     return valid
 
 
@@ -3003,8 +3040,8 @@ def build_animated_scene_filter(
 
     return (
         f"[{input_idx}:v]{pts_prefix}fps=30,"
-        f"scale=1188:2112:force_original_aspect_ratio=increase,"
-        f"crop=1188:2112,setsar=1,"
+        f"scale=1620:2880:force_original_aspect_ratio=increase,"
+        f"crop=1620:2880,setsar=1,"
         f"trim=duration={seg_dur:.3f},setpts=PTS-STARTPTS,"
         f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:fps=30:s=1080x1920,"
         f"trim=duration={seg_dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[sv{input_idx}]"
@@ -3125,8 +3162,8 @@ def render_ffmpeg(
             if item.get("is_final_stanza", False):
                 end_t = min(end_t, text_fade_end)
             dur_d = max(0.35, end_t - start_t)
-            fi = min(0.16, dur_d * 0.25)
-            fo = min(0.14, dur_d * 0.25)
+            fi = min(0.04, dur_d * 0.12)
+            fo = min(0.03, dur_d * 0.12)
             fade_in_end = start_t + fi
             fade_out_start = max(fade_in_end + 0.02, end_t - fo)
             if item.get("instant_hook", False):
@@ -3141,15 +3178,15 @@ def render_ffmpeg(
                     f"if(lt(t,{fade_out_start:.3f}),1,"
                     f"if(lt(t,{end_t:.3f}),({end_t:.3f}-t)/{fo:.3f},0))))"
                 )
-            y_offset = f"(h-{item['block_h']})/2-28+{item['rel_y']}"
+            y_offset = f"h*0.59-{item['block_h']}/2+{item['rel_y']}"
             drawtext_chain.append(
                 f"drawtext=fontfile={font_clean}:"
                 f"textfile={item['fname']}:expansion=none:"
                 f"text_shaping=1:"
-                f"fontcolor=#F6F2E9:"
-                f"fontsize={item.get('fontsize', 41)}:"
-                f"borderw=2.0:bordercolor=black@0.78:"
-                f"shadowcolor=black@0.90:shadowx=0:shadowy=3:"
+                f"fontcolor=#FAF8F2:"
+                f"fontsize={item.get('fontsize', 52)}:"
+                f"borderw=2.4:bordercolor=black@0.85:"
+                f"shadowcolor=black@0.92:shadowx=0:shadowy=3:"
                 f"x=(w-text_w)/2:"
                 f"y={y_offset}:"
                 f"enable='between(t,{start_t:.3f},{end_t:.3f})':"
@@ -3232,12 +3269,12 @@ def render_ffmpeg(
         f"lowpass=f=4200,"
         f"extrastereo=m=1.25,"
         f"volume={PIANO_VOLUME:.2f}[piano_eq];"
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.014:ratio=3.2:attack=45:release=320:knee=4:makeup=1:mix=0.72[piano_ducked];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.013:ratio=3.4:attack=30:release=200:knee=4:makeup=1:mix=0.76[piano_ducked];"
         f"[{asmr_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
         f"volume={ASMR_VOLUME:.3f}[asmr_soft];"
         f"[piano_ducked][asmr_soft][voice_main]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
-        f"loudnorm=I=-14.2:TP=-1.0:LRA=4.5,"
+        f"loudnorm=I=-14.2:TP=-1.0:LRA=6.0,"
         f"afade=t=in:st=0:d=0.15,"
         f"afade=t=out:st={audio_fade_start:.2f}:d={AUDIO_FADE_DURATION},"
         f"alimiter=limit=0.95[a]"
