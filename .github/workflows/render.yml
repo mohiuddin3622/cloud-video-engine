@@ -148,6 +148,9 @@ jobs:
       - name: Download Caption, Serif, and Watermark Fonts
         run: |
           curl -fL \
+            "https://raw.githubusercontent.com/google/fonts/main/ofl/kalam/Kalam-Bold.ttf" \
+            -o KalamBold.ttf
+          curl -fL \
             "https://raw.githubusercontent.com/google/fonts/main/ofl/kalam/Kalam-Regular.ttf" \
             -o Kalam.ttf
           curl -fL \
@@ -217,9 +220,9 @@ jobs:
           HF_HUB_DISABLE_TELEMETRY: "1"
 
           # CHATTERBOX STANDARD (VOICE_REFERENCE_FILE inherited from job env above)
-          # Blank values inherit render_cloud.py's intimate_2am defaults:
-          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.49, exag 0.27-0.28, cfg 0.28-0.30, speed 1.06
-          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 1.06
+          # Blank values inherit render_cloud.py's calm soft whisper defaults:
+          #   - Cloned voice   (USE_DEFAULT_VOICE=0): temp 0.44-0.45, exag 0.21-0.22, cfg 0.25, speed 0.96
+          #   - Built-in voice (USE_DEFAULT_VOICE=1): temp 0.65, exag 0.30, cfg 0.36, speed 0.96
           VOICE_MODEL: "standard"
           VOICE_TEMPERATURE: ""
           VOICE_EXAGGERATION: ""
@@ -229,19 +232,19 @@ jobs:
           VOICE_REPORT: "1"
           ALLOW_VOICE_FALLBACK: "0"
 
-          # PACING, SLOW BIDIRECTIONAL MOTION, PITCH, MIX & SPECTRAL MATCHING (2 AM intimate cadence)
-          VOICE_SPEED: "1.06"
-          VO_START_DELAY: "0.14"
-          STANZA_PAUSE_SEC: "0.30"
-          FINAL_PAUSE_SEC: "0.46"
-          EXTRA_TAIL_SECONDS: "0.95"
-          AUDIO_FADE_DURATION: "0.85"
+          # PACING, SMOOTH SLOW BIDIRECTIONAL MOTION, PITCH, MIX & 200MS MUSIC BREATHING
+          VOICE_SPEED: "0.96"
+          VO_START_DELAY: "0.16"
+          STANZA_PAUSE_SEC: "0.38"
+          FINAL_PAUSE_SEC: "0.56"
+          EXTRA_TAIL_SECONDS: "1.35"
+          AUDIO_FADE_DURATION: "1.15"
           BG_ANIMATION: "1"
-          BG_MOTION_ZOOM: "0.022"
+          BG_MOTION_ZOOM: "0.030"
           VOICE_ROOM: "0.0"
           SPECTRAL_MATCH_STRENGTH: "0.35"
           PITCH_MATCH_STRENGTH: "0.45"
-          PIANO_VOLUME: "0.26"
+          PIANO_VOLUME: "0.28"
           ASMR_VOLUME: "0.012"
 
           # SPOTIFY PEDALBOARD MASTERING (PEDALBOARD_PRESET inherited from job env above)
