@@ -124,11 +124,34 @@ def _env_int(name, default):
 # ============================================================================
 
 # Voice engine options:
-#   "chatterbox"  = Clones voice_ref.wav via Chatterbox Standard (anti-robotic defaults)
-#   "edge_andrew" = Free Microsoft en-US-AndrewMultilingualNeural (ultra-human, zero vocoder buzz)
-#   "edge_ryan"   = Free Microsoft en-GB-RyanNeural (clean British baritone, zero vocoder buzz)
-VOICE_ENGINE = os.environ.get("VOICE_ENGINE", "chatterbox").strip().lower()
+#   "kokoro"      = Kokoro-82M voice blend + LavaSR 48 kHz + Rubberband -1 st/1.05x + Intimate 2 AM rack (default)
+#   "chatterbox"  = Clones voice_ref.wav via Chatterbox Standard
+#   "edge_andrew" = Free Microsoft en-US-AndrewMultilingualNeural
+#   "edge_ryan"   = Free Microsoft en-GB-RyanNeural
+VOICE_ENGINE = os.environ.get("VOICE_ENGINE", "kokoro").strip().lower()
 VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
+
+# Kokoro-82M + LavaSR-ONNX Studio sound configuration
+KOKORO_BLEND = (
+    str(payload.get("kokoro_blend") or "").strip()
+    or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_onyx:0.45").strip()
+)
+KOKORO_LANG = os.environ.get("KOKORO_LANG", "en-us").strip()
+KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.30)))
+KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.25)))
+KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _env_float("KOKORO_CLAUSE_PAUSE", 0.10)))
+KOKORO_TRIM = os.environ.get("KOKORO_TRIM", "1").strip() != "0"
+
+USE_LAVASR = os.environ.get("USE_LAVASR", "1").strip() != "0"
+LAVASR_KEEP_24K = os.environ.get("LAVASR_KEEP_24K", "1").strip() != "0"
+LAVASR_DENOISE = os.environ.get("LAVASR_DENOISE", "0").strip() == "1"
+LAVASR_CUTOFF = _env_int("LAVASR_CUTOFF", 4000)
+LAVASR_TRANSITION_BINS = max(16, min(1024, _env_int("LAVASR_TRANSITION_BINS", 256)))
+LAVASR_INTRA_THREADS = max(1, min(16, _env_int("LAVASR_INTRA_THREADS", 4)))
+LAVASR_INTER_THREADS = max(1, min(8, _env_int("LAVASR_INTER_THREADS", 1)))
+
+VOICE_PITCH_SEMITONES = _env_float("VOICE_PITCH_SEMITONES", -1.0)
+VOICE_TEMPO = min(2.0, max(0.5, _env_float("VOICE_TEMPO", 1.05)))
 
 # Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
 USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
@@ -147,7 +170,7 @@ VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else
 VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
 VOICE_SEED = _env_int("VOICE_SEED", 1234)
 
-# Fail-fast by default: 0 = never silently post Edge-TTS if Chatterbox fails
+# Fail-fast by default: 0 = never silently post Edge-TTS if primary TTS fails
 ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
 DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "male").strip().lower()
 VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
@@ -197,10 +220,10 @@ LEGACY_REFERENCE_CANDIDATES = [
 # 6. PACING, MASTERING, VISUAL STYLE & GOOGLE DRIVE SCENES
 # ============================================================================
 
-# Supports 0.60x (slower) up to 1.50x (faster) without pitch shift
+# Supports 0.60x (slower) up to 1.50x (faster) without pitch shift (used for Chatterbox/Edge-TTS)
 VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 0.96)))
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.38)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.56)
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.25)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.35)
 
 # Gentle 1-octave spectral match + high-frequency boost guard
 SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.35)
@@ -210,13 +233,19 @@ SPECTRAL_MATCH_HF_MAX_BOOST_DB = 2.0
 PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.45)))
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
-# Studio Video & Audio Mix Timing (calm breathing pauses + 1.35s hold)
-VO_START_DELAY = _env_float("VO_START_DELAY", 0.16)
-EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 1.35)
-AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 1.15)
+# Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -28 dB ducked music bed)
+VO_START_DELAY = _env_float("VO_START_DELAY", 0.40)
+EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 1.20)
+AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 1.50)
 VIDEO_FADE_DURATION = _env_float("VIDEO_FADE_DURATION", 0.35)
+MUSIC_TRACK = (
+    str(payload.get("music_track") or "").strip()
+    or os.environ.get("MUSIC_TRACK", "01_forest_mist_whispers.mp3").strip()
+)
+MUSIC_GAIN_DB = _env_float("MUSIC_GAIN_DB", -28.0)
+MUSIC_DUCKING = os.environ.get("MUSIC_DUCKING", "1").strip() != "0"
 PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.28)))
-ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.012)))
+ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.0)))
 
 # Typography, Background Animation & Visual Grade: "whisprs" (default), "editorial_italic", or "legacy_stacked"
 CAPTION_STYLE = (
@@ -819,24 +848,24 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
 
 
 MASTER_EQ_PROFILES = {
-    # Calm soft whisper close-mic profiles (warm low-mid pillow, heavily smoothed 2.7 kHz bite, silky roll-off)
+    # Intimate 2 AM Studio Rack (Kokoro + LavaSR tuned: 76 Hz HP, +2.4@150, -2.6@320, -2.4@2900, -3.2@6200, -20.5/2:1/+1.6, deess=0.42, -16 LUFS)
     "intimate_2am": dict(
-        hp=60.0, ls_f=140.0, ls_g=2.4, mid_f=285.0, mid_g=-1.8, mid_q=1.1,
-        pres_f=2700.0, pres_g=-2.2, pres_q=0.9, hs_f=7200.0, hs_g=-1.8,
-        thr=-24.0, ratio=2.5, att=12.0, rel=200.0, gain=2.2, comp_thr=0.08, makeup=1.24,
-        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
+        hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
+        pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
+        thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
+        deess="deesser=i=0.42:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
     ),
     "intimate_2am_mid": dict(
-        hp=50.0, ls_f=135.0, ls_g=2.5, mid_f=285.0, mid_g=-1.8, mid_q=1.1,
-        pres_f=2700.0, pres_g=-2.2, pres_q=0.9, hs_f=7200.0, hs_g=-1.8,
-        thr=-24.0, ratio=2.5, att=12.0, rel=200.0, gain=2.2, comp_thr=0.08, makeup=1.24,
-        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
+        hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
+        pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
+        thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
+        deess="deesser=i=0.42:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
     ),
     "intimate_2am_baritone": dict(
-        hp=46.0, ls_f=128.0, ls_g=2.0, mid_f=275.0, mid_g=-1.6, mid_q=1.0,
-        pres_f=2650.0, pres_g=-2.2, pres_q=0.9, hs_f=7000.0, hs_g=-2.0,
-        thr=-24.0, ratio=2.4, att=14.0, rel=210.0, gain=2.0, comp_thr=0.08, makeup=1.22,
-        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
+        hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
+        pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
+        thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
+        deess="deesser=i=0.42:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
     ),
     # Female / bright storytelling (F0 >= 162 Hz): airy clarity + tight sub-rumble cut
     "natural_story": dict(
@@ -1869,11 +1898,286 @@ def _record_stanza_split(splits_out, raw_stanza_text, wav_np, sr):
     if not raw_stanza_text:
         splits_out.append(None)
         return
-    beats = split_stanza_subbeats(raw_stanza_text, max_chars=56)
+    beats = split_stanza_subbeats(raw_stanza_text, max_chars=48)
     if len(beats) == 2:
         splits_out.append(find_clause_split_offset(wav_np, sr, target_ratio=beats[0][1]))
     else:
         splits_out.append(None)
+
+
+KOKORO_MODEL_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx"
+KOKORO_VOICES_URL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin"
+
+
+def ensure_kokoro_models():
+    """Resolves or downloads Kokoro-82M ONNX and voices-v1.0.bin into ~/.cache/kokoro_lavasr."""
+    cache_dir = os.path.expanduser("~/.cache/kokoro_lavasr")
+    search_dirs = [
+        ".",
+        "models",
+        os.path.join("..", "kokoro-lavasr-lab"),
+        r"G:\antigravitiy\kokoro-lavasr-lab",
+        cache_dir,
+    ]
+    model_path = None
+    voices_path = None
+    for d in search_dirs:
+        mp = os.path.join(d, "kokoro-v1.0.onnx")
+        vp = os.path.join(d, "voices-v1.0.bin")
+        if model_path is None and os.path.isfile(mp) and os.path.getsize(mp) > 50_000_000:
+            model_path = mp
+        if voices_path is None and os.path.isfile(vp) and os.path.getsize(vp) > 1_000_000:
+            voices_path = vp
+
+    os.makedirs(cache_dir, exist_ok=True)
+    for url, cur_path, name, min_sz in [
+        (KOKORO_MODEL_URL, model_path, "kokoro-v1.0.onnx", 50_000_000),
+        (KOKORO_VOICES_URL, voices_path, "voices-v1.0.bin", 1_000_000),
+    ]:
+        if cur_path is not None:
+            continue
+        dst = os.path.join(cache_dir, name)
+        if not (os.path.isfile(dst) and os.path.getsize(dst) > min_sz):
+            print(f"Downloading Kokoro asset '{name}'...")
+            with requests.get(url, stream=True, timeout=300) as r:
+                r.raise_for_status()
+                tmp_dst = dst + ".part"
+                with open(tmp_dst, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
+                os.replace(tmp_dst, dst)
+        if name == "kokoro-v1.0.onnx":
+            model_path = dst
+        else:
+            voices_path = dst
+    return model_path, voices_path
+
+
+def parse_kokoro_blend_spec(spec, kokoro):
+    """Parses 'af_nicole:0.65,am_onyx:0.45' and returns normalized Kokoro voice tensor."""
+    available = set(kokoro.get_voices())
+    parts = [p.strip() for p in re.split(r"[,+]", spec or "") if p.strip()]
+    entries = []
+    for part in parts:
+        if ":" in part:
+            name, w = part.split(":", 1)
+            entries.append((name.strip(), float(w.strip())))
+        else:
+            entries.append((part.strip(), 1.0))
+    if not entries:
+        entries = [("af_nicole", 0.65), ("am_onyx", 0.45)]
+    for name, w in entries:
+        if name not in available:
+            raise ValueError(f"Unknown Kokoro voice '{name}'.")
+        if w < 0:
+            raise ValueError(f"Negative weight for Kokoro voice '{name}'.")
+    total_w = sum(w for _, w in entries)
+    if total_w <= 0:
+        raise ValueError("Kokoro blend weights must sum > 0.")
+
+    blended = np.zeros_like(kokoro.get_voice_style(entries[0][0]), dtype=np.float32)
+    desc = []
+    for name, w in entries:
+        frac = w / total_w
+        blended += kokoro.get_voice_style(name).astype(np.float32) * frac
+        desc.append(f"{name}={frac:.2f}")
+    return blended, " + ".join(desc)
+
+
+def apply_rubberband_pitch_tempo_samples(wav_np, sr, pitch_st=0.0, tempo=1.0):
+    """Applies Rubberband pitch shift (semitones) and pitch-preserved tempo shift cleanly."""
+    if abs(pitch_st) <= 0.01 and abs(tempo - 1.0) <= 0.01:
+        return np.asarray(wav_np, dtype=np.float32)
+    pitch_ratio = 2.0 ** (float(pitch_st) / 12.0)
+    clamped_tempo = max(0.5, min(2.0, float(tempo)))
+    af = f"rubberband=tempo={clamped_tempo:.5f}:pitch={pitch_ratio:.5f}"
+    sf.write("_rb_in.wav", np.asarray(wav_np, dtype=np.float32), int(sr), subtype="FLOAT")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", "_rb_in.wav", "-af", af, "-ar", str(int(sr)), "-ac", "1", "-c:a", "pcm_f32le", "_rb_out.wav"],
+            check=True,
+            capture_output=True,
+        )
+        out, _ = sf.read("_rb_out.wav", dtype="float32")
+        if out.ndim > 1:
+            out = out.mean(axis=1)
+        return np.asarray(out, dtype=np.float32)
+    except Exception as e:
+        print(f"Rubberband pitch/tempo fallback ({e}); adjusting tempo cleanly.")
+        return adjust_speed(wav_np, sr, clamped_tempo)
+
+
+def _find_lavasr_onnx_dir():
+    """Finds local/cached directory holding LavaSR ONNX backbone+spec_head+config."""
+    search_dirs = [
+        ".",
+        "lavasr_models",
+        "models",
+        os.path.join("..", "kokoro-lavasr-lab"),
+        r"G:\antigravitiy\kokoro-lavasr-lab",
+        os.path.expanduser("~/.cache/kokoro_lavasr"),
+    ]
+    for d in search_dirs:
+        if (
+            os.path.isfile(os.path.join(d, "enhancer_backbone.onnx"))
+            and os.path.isfile(os.path.join(d, "enhancer_spec_head.onnx"))
+            and os.path.isfile(os.path.join(d, "config.yaml"))
+        ):
+            return d
+    return None
+
+
+def _get_lavasr_enhancer():
+    """Loads LavaSR-ONNX if weights exist locally, else PyTorch LavaEnhance2 ('YatharthS/LavaSR')."""
+    onnx_dir = _find_lavasr_onnx_dir()
+    if onnx_dir is not None:
+        try:
+            from lavasr_core import FastLRMerge, LavaSR as LavaSRONNX, _resample_poly_1d
+
+            lava = LavaSRONNX(
+                config=os.path.join(onnx_dir, "config.yaml"),
+                denoiser_onnx=(
+                    os.path.join(onnx_dir, "denoiser_core_legacy_fixed63.onnx")
+                    if os.path.isfile(os.path.join(onnx_dir, "denoiser_core_legacy_fixed63.onnx"))
+                    else "denoiser_core_legacy_fixed63.onnx"
+                ),
+                enhancer_backbone_onnx=os.path.join(onnx_dir, "enhancer_backbone.onnx"),
+                enhancer_spec_head_onnx=os.path.join(onnx_dir, "enhancer_spec_head.onnx"),
+                ort_providers=["CPUExecutionProvider"],
+                ort_intra_op_num_threads=LAVASR_INTRA_THREADS,
+                ort_inter_op_num_threads=LAVASR_INTER_THREADS,
+            )
+
+            def _run_onnx(wav_np, sr_in):
+                if LAVASR_KEEP_24K and not LAVASR_DENOISE:
+                    lava.enhancer.merge = FastLRMerge(
+                        sample_rate=48000, cutoff=LAVASR_CUTOFF, transition_bins=LAVASR_TRANSITION_BINS
+                    )
+                    wav_48k = _resample_poly_1d(np.asarray(wav_np, dtype=np.float32), int(sr_in), 48000)[None, :]
+                    return lava.enhancer.infer(wav_48k).squeeze().astype(np.float32), 48000
+                lava.enhancer.merge = FastLRMerge(
+                    sample_rate=48000, cutoff=LAVASR_CUTOFF, transition_bins=LAVASR_TRANSITION_BINS
+                )
+                sf.write("_lava_in_16k.wav", np.asarray(wav_np, dtype=np.float32), int(sr_in))
+                w16 = lava.load_audio("_lava_in_16k.wav")
+                return lava.enhance(w16, apply_denoise=LAVASR_DENOISE), 48000
+
+            print(f"Loaded LavaSR-ONNX from '{onnx_dir}' (keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF} Hz, bins={LAVASR_TRANSITION_BINS}).")
+            return _run_onnx, "onnx"
+        except Exception as e_onnx:
+            print(f"LavaSR-ONNX init warning ({e_onnx}); trying PyTorch LavaSR...")
+
+    try:
+        import torch
+        import torchaudio
+        from LavaSR.model import LavaEnhance2
+        from LavaSR.enhancer.linkwitz_merge import FastLRMerge as TorchLRMerge
+
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        model = LavaEnhance2("YatharthS/LavaSR", dev)
+
+        def _run_torch(wav_np, sr_in):
+            sf.write("_lava_torch_in.wav", np.asarray(wav_np, dtype=np.float32), int(sr_in))
+            if LAVASR_KEEP_24K and not LAVASR_DENOISE:
+                wav_in, _ = model.load_audio("_lava_torch_in.wav", input_sr=int(sr_in), cutoff=LAVASR_CUTOFF)
+                model.bwe_model.lr_refiner = TorchLRMerge(
+                    device=model.device, cutoff=LAVASR_CUTOFF, transition_bins=LAVASR_TRANSITION_BINS
+                )
+                wav_48k = torchaudio.functional.resample(wav_in, int(sr_in), 48000)
+                out = model.bwe_model.infer(wav_48k).reshape(-1)
+            else:
+                wav_in, _ = model.load_audio("_lava_torch_in.wav", input_sr=16000, cutoff=LAVASR_CUTOFF)
+                out = model.enhance(wav_in, denoise=LAVASR_DENOISE, batch=(len(wav_np) / float(sr_in) > 8.0))
+            return out.detach().cpu().numpy().squeeze().astype(np.float32), 48000
+
+        print(f"Loaded PyTorch LavaSR ('YatharthS/LavaSR', keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF} Hz).")
+        return _run_torch, "pytorch"
+    except Exception as e_pt:
+        print(f"WARNING: LavaSR unavailable ({e_pt}); resampling cleanly to 48000 Hz.")
+        return None, "resample"
+
+
+def generate_kokoro_voiceover(phrase_stanzas, phrases):
+    """
+    Synthesizes per-stanza blended Kokoro-82M speech, restores 48 kHz via LavaSR,
+    applies Rubberband pitch/tempo (-1 st, 1.05x default), and tracks exact timestamps.
+    """
+    from kokoro_onnx import Kokoro
+
+    global LAST_STANZA_SPLIT_OFFSETS
+    LAST_STANZA_SPLIT_OFFSETS = []
+    model_p, voices_p = ensure_kokoro_models()
+    kokoro = Kokoro(model_p, voices_p)
+    blended_style, blend_desc = parse_kokoro_blend_spec(KOKORO_BLEND, kokoro)
+    print(
+        f"Kokoro Studio engine -> blend: {blend_desc} | lang={KOKORO_LANG} | "
+        f"speed={KOKORO_SPEED:.2f}x | pause={KOKORO_SENTENCE_PAUSE:.2f}s | clause={KOKORO_CLAUSE_PAUSE:.2f}s | "
+        f"pitch={VOICE_PITCH_SEMITONES:+.1f}st | tempo={VOICE_TEMPO:.2f}x"
+    )
+
+    lava_runner, lava_backend = _get_lavasr_enhancer() if USE_LAVASR else (None, "off")
+    target_sr = 48000 if USE_LAVASR else 24000
+    segments = []
+    cumulative_samples = 0
+    sentence_start_times = []
+    sentence_end_times = []
+    total_phrases = len(phrases)
+
+    for i, phrase in enumerate(phrases):
+        sent_start_sec = round(VO_START_DELAY + (cumulative_samples / float(target_sr)), 2)
+        sentence_start_times.append(sent_start_sec)
+        print(f"\nGenerating Kokoro stanza {i + 1}/{total_phrases} | Start={sent_start_sec:.2f}s | {phrase}")
+
+        samples_24k, sr_k = kokoro.create(
+            text=phrase,
+            voice=blended_style,
+            speed=KOKORO_SPEED,
+            lang=KOKORO_LANG,
+            is_phonemes=False,
+            trim=KOKORO_TRIM,
+            sentence_pause=KOKORO_SENTENCE_PAUSE,
+            clause_pause=KOKORO_CLAUSE_PAUSE,
+            continuous=False,
+        )
+        wav_np = np.asarray(samples_24k, dtype=np.float32).ravel()
+        if USE_LAVASR:
+            if lava_runner is not None:
+                wav_np, out_sr = lava_runner(wav_np, sr_k)
+            else:
+                out_sr = 48000
+                sf.write("_rs_in.wav", wav_np, int(sr_k), subtype="FLOAT")
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", "_rs_in.wav", "-ar", "48000", "-ac", "1", "-c:a", "pcm_f32le", "_rs_out.wav"],
+                    check=True, capture_output=True,
+                )
+                wav_np, _ = sf.read("_rs_out.wav", dtype="float32")
+            target_sr = out_sr
+        else:
+            target_sr = int(sr_k)
+
+        wav_np = apply_rubberband_pitch_tempo_samples(
+            wav_np, target_sr, pitch_st=VOICE_PITCH_SEMITONES, tempo=VOICE_TEMPO
+        )
+        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=20)
+
+        stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
+        _record_stanza_split(LAST_STANZA_SPLIT_OFFSETS, stanza_raw, wav_np, target_sr)
+        segments.append(wav_np)
+        cumulative_samples += len(wav_np)
+        sentence_end_times.append(round(VO_START_DELAY + (cumulative_samples / float(target_sr)), 2))
+
+        if i < total_phrases - 1:
+            next_is_final = (i + 1 == total_phrases - 1)
+            pause_sec = FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
+            pause_samples = np.zeros(int(round(target_sr * pause_sec)), dtype=np.float32)
+            segments.append(pause_samples)
+            cumulative_samples += len(pause_samples)
+
+    segments.append(np.zeros(int(round(target_sr * 0.05)), dtype=np.float32))
+    sf.write("voice_raw.wav", np.concatenate(segments), target_sr, subtype="FLOAT")
+    print(f"Kokoro + LavaSR ({lava_backend}) voice synthesis completed @ {target_sr} Hz.")
+    return sentence_start_times, sentence_end_times
 
 
 def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeural", rate="-10%", pitch="-6Hz", raw_stanzas=None):
@@ -1969,7 +2273,14 @@ def generate_chatterbox_voiceover(text):
     cond_clip = None
     analysis_clip = None
 
-    if VOICE_ENGINE in ("edge_andrew", "edge_ryan"):
+    if VOICE_ENGINE == "kokoro":
+        sentence_start_times, sentence_end_times = generate_kokoro_voiceover(
+            phrase_stanzas, phrases
+        )
+        raw_generated = (
+            os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000
+        )
+    elif VOICE_ENGINE in ("edge_andrew", "edge_ryan"):
         voice_name = (
             "en-US-AndrewMultilingualNeural"
             if VOICE_ENGINE == "edge_andrew"
@@ -2251,17 +2562,18 @@ def generate_chatterbox_voiceover(text):
 
         effective_preset = (
             voice_prof["preset"]
-            if VOICE_ENGINE not in ("edge_andrew", "edge_ryan") and "voice_prof" in locals()
+            if VOICE_ENGINE not in ("kokoro", "edge_andrew", "edge_ryan") and "voice_prof" in locals()
             else PEDALBOARD_PRESET
         )
-        m_cfg = MASTER_EQ_PROFILES.get(effective_preset, MASTER_EQ_PROFILES["natural_story"])
+        m_cfg = MASTER_EQ_PROFILES.get(effective_preset, MASTER_EQ_PROFILES["intimate_2am"])
         deesser_filter = m_cfg["deess"]
         loudnorm_filter = f"loudnorm=I={m_cfg['lufs']}:TP=-1.5:LRA={m_cfg['lra']}"
+        master_sr = 48000 if (VOICE_ENGINE == "kokoro" and USE_LAVASR) else 44100
 
         pb_done = False
         if USE_PEDALBOARD:
-            # Stage 1: Upsample to 44.1 kHz float WAV (+ optional reference tone match) before Pedalboard
-            pre_chain = ["aformat=sample_rates=44100:channel_layouts=mono"]
+            # Stage 1: Prepare float mono WAV at master sample rate (+ optional reference tone match) before Pedalboard
+            pre_chain = [f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
             if match_eq:
                 pre_chain.append(match_eq)
             try:
@@ -2269,7 +2581,7 @@ def generate_chatterbox_voiceover(text):
                     [
                         "ffmpeg", "-y", "-i", raw_input,
                         "-af", ",".join(pre_chain),
-                        "-ar", "44100", "-ac", "1", "-c:a", "pcm_f32le",
+                        "-ar", str(master_sr), "-ac", "1", "-c:a", "pcm_f32le",
                         "voice_44k.wav"
                     ],
                     check=True,
@@ -2286,18 +2598,18 @@ def generate_chatterbox_voiceover(text):
                 print(f"Pedalboard pre-stage skipped: {e_pre}")
 
         if pb_done:
-            # Stage 3: FFmpeg sibilance control + EBU R128 broadcast loudness
+            # Stage 3: FFmpeg sibilance control -> dual-mono stereo -> EBU R128 loudness (stereo BEFORE loudnorm so mono-to-stereo doesn't add ~+3 dB)
             finish_chain = [
                 deesser_filter,
-                loudnorm_filter,
                 "pan=stereo|c0=c0|c1=c0",
+                loudnorm_filter,
             ]
             try:
                 subprocess.run(
                     [
                         "ffmpeg", "-y", "-i", "voice_pb.wav",
                         "-af", ",".join(finish_chain),
-                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                     ],
                     check=True
                 )
@@ -2306,15 +2618,15 @@ def generate_chatterbox_voiceover(text):
                 subprocess.run(
                     [
                         "ffmpeg", "-y", "-i", "voice_pb.wav",
-                        "-af", f"{loudnorm_filter},pan=stereo|c0=c0|c1=c0",
-                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                        "-af", f"pan=stereo|c0=c0|c1=c0,{loudnorm_filter}",
+                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                     ],
                     check=True
                 )
         else:
             # Pure FFmpeg fallback chain driven from MASTER_EQ_PROFILES
             chain = [
-                "aformat=sample_rates=44100:channel_layouts=mono",
+                f"aformat=sample_rates={master_sr}:channel_layouts=mono",
                 f"highpass=f={m_cfg['hp']:.0f}",
                 f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}",
                 f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}",
@@ -2335,15 +2647,15 @@ def generate_chatterbox_voiceover(text):
             chain += [
                 comp_filter,
                 deesser_filter,
-                loudnorm_filter,
                 "pan=stereo|c0=c0|c1=c0",
+                loudnorm_filter,
             ]
             try:
                 subprocess.run(
                     [
                         "ffmpeg", "-y", "-i", raw_input,
                         "-af", ",".join(chain),
-                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                     ],
                     check=True
                 )
@@ -2352,16 +2664,17 @@ def generate_chatterbox_voiceover(text):
                 subprocess.run(
                     [
                         "ffmpeg", "-y", "-i", raw_input,
-                        "-af", "loudnorm=I=-15.5",
-                        "-ar", "44100", "-ac", "2", "voice.mp3"
+                        "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0",
+                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                     ],
                     check=True
                 )
     else:
         raise RuntimeError("No usable voiceover was generated.")
 
+    voice_out_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
     if len(sentence_start_times) != len(phrases):
-        vo_dur = get_duration("voice.mp3")
+        vo_dur = get_duration(voice_out_file)
         total_chars = max(sum(len(p) for p in phrases), 1)
         elapsed = 0.0
         sentence_start_times = []
@@ -2926,6 +3239,12 @@ def fetch_relaxing_piano(target_duration):
     ]
     custom_tracks = music_folder_tracks or root_tracks
     if custom_tracks:
+        if MUSIC_TRACK and MUSIC_TRACK.lower() not in ("rotate", "random"):
+            target_m = MUSIC_TRACK.lower()
+            for tr in custom_tracks:
+                if os.path.basename(tr).lower() == target_m or tr.lower() == target_m:
+                    print(f"Music pool ({len(custom_tracks)} tracks): pinned '{tr}'")
+                    return tr
         r_num = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
         if r_num.isdigit() and int(r_num) >= 1:
             seq = int(r_num)
@@ -3120,11 +3439,14 @@ def render_ffmpeg(
     adelay_ms = int(VO_START_DELAY * 1000)
 
     piano_duration = get_duration(piano_file)
-    piano_start = (
-        random.uniform(0, piano_duration - total_duration - 1)
-        if piano_duration > total_duration + 4
-        else 0
-    )
+    if MUSIC_TRACK and MUSIC_TRACK.lower() not in ("rotate", "random"):
+        piano_start = 0.0
+    else:
+        piano_start = (
+            random.uniform(0, piano_duration - total_duration - 1)
+            if piano_duration > total_duration + 4
+            else 0
+        )
 
     drawtext_chain = []
     for item in line_items:
@@ -3255,28 +3577,29 @@ def render_ffmpeg(
     piano_idx = n_clips
     asmr_idx = n_clips + 1
     voice_idx = n_clips + 2
+    voice_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
+    mix_sr = 48000 if (VOICE_ENGINE == "kokoro" and USE_LAVASR) else 44100
 
-    # Warm pad pillow (+2.5 dB @ 150 Hz) + speech pocket + subtle breathing ducking + -14.2 LUFS master
+    # Studio Audio Mix matching Kokoro-LavaSR Studio Pro:
+    # Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -28 dB music bed + sidechain ducking
+    duck_chain = (
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.015:ratio=4.5:attack=40:release=350[piano_ducked];"
+        if MUSIC_DUCKING
+        else f"[piano_eq]anull[piano_ducked];"
+    )
     a_filter = (
-        f"[{voice_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+        f"[{voice_idx}:a]aresample={mix_sr},aformat=sample_rates={mix_sr}:channel_layouts=stereo,"
         f"adelay={adelay_ms}|{adelay_ms},apad=whole_dur={total_duration:.2f},"
         f"asplit=2[voice_main][voice_sc];"
-        f"[{piano_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
-        f"highpass=f=48,"
-        f"equalizer=f=150:width_type=o:w=1.4:g=2.5,"
-        f"equalizer=f=320:width_type=o:w=1.2:g=-2.0,"
-        f"equalizer=f=2200:width_type=o:w=1.5:g=-4.5,"
-        f"lowpass=f=4200,"
-        f"extrastereo=m=1.25,"
-        f"volume={PIANO_VOLUME:.2f}[piano_eq];"
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.013:ratio=3.4:attack=30:release=200:knee=4:makeup=1:mix=0.76[piano_ducked];"
-        f"[{asmr_idx}:a]aformat=sample_rates=44100:channel_layouts=stereo,"
+        f"[{piano_idx}:a]aresample={mix_sr},aformat=sample_rates={mix_sr}:channel_layouts=stereo,"
+        f"volume={MUSIC_GAIN_DB:.1f}dB,"
+        f"afade=t=in:st=0:d=0.4,"
+        f"afade=t=out:st={audio_fade_start:.2f}:d={AUDIO_FADE_DURATION}[piano_eq];"
+        f"{duck_chain}"
+        f"[{asmr_idx}:a]aformat=sample_rates={mix_sr}:channel_layouts=stereo,"
         f"apulsator=mode=sine:hz=0.08:amount=0.25,"
         f"volume={ASMR_VOLUME:.3f}[asmr_soft];"
         f"[piano_ducked][asmr_soft][voice_main]amix=inputs=3:duration=first:dropout_transition=0:normalize=0,"
-        f"loudnorm=I=-14.2:TP=-1.0:LRA=6.0,"
-        f"afade=t=in:st=0:d=0.15,"
-        f"afade=t=out:st={audio_fade_start:.2f}:d={AUDIO_FADE_DURATION},"
         f"alimiter=limit=0.95[a]"
     )
 
@@ -3292,7 +3615,7 @@ def render_ffmpeg(
     cmd.extend([
         "-ss", f"{piano_start:.2f}", "-stream_loop", "-1", "-i", piano_file,
         "-stream_loop", "-1", "-i", "asmr.mp3",
-        "-i", "voice.mp3",
+        "-i", voice_file,
     ])
     if scrim_path:
         cmd.extend(["-i", scrim_path])
@@ -3435,19 +3758,26 @@ def main():
     print("=" * 65)
     print(f"Title: {title} | Niche: {niche} | Style: {CAPTION_STYLE}")
     print(
-        f"Voice model: {VOICE_MODEL} | use_default_voice: {USE_DEFAULT_VOICE} | "
+        f"Voice engine: {VOICE_ENGINE} | model: {VOICE_MODEL} | use_default_voice: {USE_DEFAULT_VOICE} | "
         f"selection: {VOICE_SELECTION_MODE} | pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
     )
-    print(
-        f"Speed: {VOICE_SPEED} | Temp: {VOICE_TEMPERATURE} | "
-        f"Exaggeration: {VOICE_EXAGGERATION} | CFG: {VOICE_CFG_WEIGHT}"
-    )
+    if VOICE_ENGINE == "kokoro":
+        print(
+            f"Kokoro: blend={KOKORO_BLEND} | speed={KOKORO_SPEED}x | pitch={VOICE_PITCH_SEMITONES:+.1f}st | "
+            f"tempo={VOICE_TEMPO:.2f}x | lavasr={USE_LAVASR} (keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF}Hz)"
+        )
+    else:
+        print(
+            f"Speed: {VOICE_SPEED} | Temp: {VOICE_TEMPERATURE} | "
+            f"Exaggeration: {VOICE_EXAGGERATION} | CFG: {VOICE_CFG_WEIGHT}"
+        )
 
     print("\nSTEP 1: Generating voiceover...")
     sentence_start_times, sentence_end_times, spoken_phrases = generate_chatterbox_voiceover(
         overlay_text
     )
-    vo_duration = get_duration("voice.mp3")
+    voice_out = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
+    vo_duration = get_duration(voice_out)
 
     total_duration = max(
         12.0,
