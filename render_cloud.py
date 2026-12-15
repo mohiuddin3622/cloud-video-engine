@@ -8,7 +8,6 @@ import math
 import zlib
 import base64
 import struct
-import asyncio
 import random
 import urllib.parse
 import textwrap
@@ -120,18 +119,10 @@ def _env_int(name, default):
 
 
 # ============================================================================
-# 4. VOICE GENERATION & SPOTIFY PEDALBOARD SETTINGS
+# 4. VOICE GENERATION (KOKORO-82M + LAVASR 48 KHZ + SPOTIFY PEDALBOARD)
 # ============================================================================
 
-# Voice engine options:
-#   "kokoro"      = Kokoro-82M voice blend + LavaSR 48 kHz + Rubberband -1 st/1.05x + Intimate 2 AM rack (default)
-#   "chatterbox"  = Clones voice_ref.wav via Chatterbox Standard
-#   "edge_andrew" = Free Microsoft en-US-AndrewMultilingualNeural
-#   "edge_ryan"   = Free Microsoft en-GB-RyanNeural
-VOICE_ENGINE = os.environ.get("VOICE_ENGINE", "kokoro").strip().lower()
-VOICE_MODEL = os.environ.get("VOICE_MODEL", "standard").strip().lower()
-
-# Kokoro-82M + LavaSR-ONNX Studio sound configuration
+# Kokoro-82M + LavaSR Studio sound configuration
 KOKORO_BLEND = (
     str(payload.get("kokoro_blend") or "").strip()
     or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_onyx:0.45").strip()
@@ -153,28 +144,6 @@ LAVASR_INTER_THREADS = max(1, min(8, _env_int("LAVASR_INTER_THREADS", 1)))
 VOICE_PITCH_SEMITONES = _env_float("VOICE_PITCH_SEMITONES", -1.0)
 VOICE_TEMPO = min(2.0, max(0.5, _env_float("VOICE_TEMPO", 1.05)))
 
-# Set USE_DEFAULT_VOICE=1 to test Chatterbox Standard's built-in voice without any voice_ref file
-USE_DEFAULT_VOICE = os.environ.get("USE_DEFAULT_VOICE", "0").strip() == "1"
-
-# Track whether user explicitly pinned Chatterbox knobs via env vars
-_EXPLICIT_VOICE_TEMP = os.environ.get("VOICE_TEMPERATURE", "").strip() != ""
-_EXPLICIT_VOICE_EXAG = os.environ.get("VOICE_EXAGGERATION", "").strip() != ""
-_EXPLICIT_VOICE_CFG = os.environ.get("VOICE_CFG_WEIGHT", "").strip() != ""
-
-# Anti-robotic Chatterbox defaults tuned for calm, soft whisper storytelling
-VOICE_TEMPERATURE = _env_float("VOICE_TEMPERATURE", 0.65 if USE_DEFAULT_VOICE else 0.45)
-VOICE_EXAGGERATION = _env_float("VOICE_EXAGGERATION", 0.30 if USE_DEFAULT_VOICE else 0.22)
-VOICE_CFG_WEIGHT = _env_float("VOICE_CFG_WEIGHT", 0.36 if USE_DEFAULT_VOICE else 0.25)
-
-# Best-of-N candidate takes per stanza (automatically 1 when USE_DEFAULT_VOICE=1)
-VOICE_CANDIDATES = 1 if USE_DEFAULT_VOICE else max(1, _env_int("VOICE_CANDIDATES", 5))
-VOICE_SEED = _env_int("VOICE_SEED", 1234)
-
-# Fail-fast by default: 0 = never silently post Edge-TTS if primary TTS fails
-ALLOW_VOICE_FALLBACK = os.environ.get("ALLOW_VOICE_FALLBACK", "0").strip() == "1"
-DEFAULT_VOICE_GENDER = str(payload.get("voice_preset") or "male").strip().lower()
-VOICE_REPORT = os.environ.get("VOICE_REPORT", "1").strip() != "0"
-
 # Spotify Pedalboard vocal mastering controls
 USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
 # Options: "intimate_2am" (default), "calm_whisper", "natural_story", "warm_baritone", "warm_calm", "whisper_intimate", "warm_broadcast"
@@ -182,55 +151,11 @@ PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "intimate_2am").strip().
 
 
 # ============================================================================
-# 5. VOICE REFERENCE SETTINGS
+# 5. PACING, MASTERING, VISUAL STYLE & GOOGLE DRIVE SCENES
 # ============================================================================
 
-VOICE_REFERENCE_FILE = os.environ.get("VOICE_REFERENCE_FILE", "").strip()
-# Multi-voice selection when >1 valid ref exists: "rotate" (next per video), "random", or "first"
-VOICE_SELECTION_MODE = os.environ.get("VOICE_SELECTION_MODE", "rotate").strip().lower()
-if VOICE_SELECTION_MODE not in ("rotate", "random", "first"):
-    VOICE_SELECTION_MODE = "rotate"
-
-VOICE_POOL_DIRS = ("voices", "voice_refs")
-VOICE_EXTENSIONS = (".wav", ".mp3", ".m4a", ".flac", ".ogg")
-GENERATED_REF_BASENAMES = {"voice_ref_24k.wav", "voice_ref_cond_24k.wav"}
-
-# Explicit/clean reference names take priority over legacy sample filenames
-REFERENCE_CANDIDATES = [
-    "voice_ref.wav",
-    "voice_ref.mp3",
-    "voice_ref.m4a",
-    "voice_ref_clean.wav",
-    "voice_ref_clean.mp3",
-    "ref.wav",
-    "ref.mp3",
-    "audio/voice_ref.wav",
-    "audio/voice_ref.mp3",
-    "audio/voice_ref_clean.wav",
-]
-
-LEGACY_REFERENCE_CANDIDATES = [
-    "Consider_this_profound_idea_We_Marcus｜Classic_Reader.mp3",
-    "Consider_this_profound_idea_We_Marcus|Classic_Reader.mp3",
-    "voice_ref - Copy (3).mp3",
-]
-
-
-# ============================================================================
-# 6. PACING, MASTERING, VISUAL STYLE & GOOGLE DRIVE SCENES
-# ============================================================================
-
-# Supports 0.60x (slower) up to 1.50x (faster) without pitch shift (used for Chatterbox/Edge-TTS)
-VOICE_SPEED = min(1.5, max(0.6, _env_float("VOICE_SPEED", 0.96)))
 STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.25)
 FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.35)
-
-# Gentle 1-octave spectral match + high-frequency boost guard
-SPECTRAL_MATCH_STRENGTH = _env_float("SPECTRAL_MATCH_STRENGTH", 0.35)
-SPECTRAL_MATCH_MAX_DB = 3.0
-SPECTRAL_MATCH_HF_MAX_BOOST_DB = 2.0
-# Gentle formant-preserving pitch calibration (only triggers on larger drifts >= 1.2 st)
-PITCH_MATCH_STRENGTH = max(0.0, min(1.0, _env_float("PITCH_MATCH_STRENGTH", 0.45)))
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
 # Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -28 dB ducked music bed)
@@ -915,79 +840,7 @@ MASTER_EQ_PROFILES = {
 }
 
 
-def compute_adaptive_voice_profile(
-    ref_f0,
-    base_temp,
-    base_exag,
-    base_cfg,
-    requested_preset,
-    explicit_temp=False,
-    explicit_exag=False,
-    explicit_cfg=False,
-):
-    """
-    Tailors mastering EQ, Chatterbox delivery knobs, and pitch-buzz thresholds to the
-    selected speaker's vocal register (deep baritone, mid male, or soft female) while
-    honoring explicit user overrides.
-    """
-    preset = requested_preset if requested_preset in MASTER_EQ_PROFILES else "intimate_2am"
-    temp = base_temp
-    exag = base_exag
-    cfg = base_cfg
-    buzz_floor_hz = 70.0
-    jit_cap_st = 0.55
-    sub_buzz_grace = 0.08
-
-    if ref_f0 and ref_f0 > 0:
-        if ref_f0 < 128.0:
-            if requested_preset == "intimate_2am":
-                preset = "intimate_2am_baritone"
-            elif requested_preset == "natural_story":
-                preset = "warm_baritone"
-            if not explicit_temp:
-                temp = 0.44
-            if not explicit_exag:
-                exag = 0.21
-            if not explicit_cfg:
-                cfg = 0.25
-            buzz_floor_hz = max(52.0, min(70.0, ref_f0 * 0.62))
-            jit_cap_st = 0.68
-            sub_buzz_grace = 0.12
-        elif ref_f0 < 162.0:
-            if requested_preset == "intimate_2am":
-                preset = "intimate_2am_mid"
-            elif requested_preset == "natural_story":
-                preset = "natural_mid"
-            if not explicit_temp:
-                temp = 0.45
-            if not explicit_exag:
-                exag = 0.22
-            if not explicit_cfg:
-                cfg = 0.25
-            buzz_floor_hz = 70.0
-            jit_cap_st = 0.60
-            sub_buzz_grace = 0.09
-        else:
-            if requested_preset == "intimate_2am":
-                if not explicit_temp:
-                    temp = 0.45
-                if not explicit_exag:
-                    exag = 0.22
-                if not explicit_cfg:
-                    cfg = 0.25
-
-    return dict(
-        preset=preset,
-        temp=temp,
-        exag=exag,
-        cfg=cfg,
-        buzz_floor_hz=buzz_floor_hz,
-        jit_cap_st=jit_cap_st,
-        sub_buzz_grace=sub_buzz_grace,
-    )
-
-
-def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amount=0.0):
+def apply_pedalboard_mastering(in_wav, out_wav, preset="intimate_2am", room_amount=0.0):
     """
     Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz from MASTER_EQ_PROFILES.
     Returns True if processed cleanly, False if Pedalboard is unavailable (triggers FFmpeg fallback).
@@ -1049,725 +902,8 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="natural_story", room_amo
 
 
 # ============================================================================
-# 11. REFERENCE VOICE DETECTION & UNPROCESSED PREPARATION
+# 11. SPEECH PACING & TEXT HELPERS
 # ============================================================================
-
-def _add_unique_ref(seen, out, path):
-    norm = os.path.normpath(path).replace("\\", "/")
-    base = os.path.basename(norm).lower()
-    if (
-        norm in seen
-        or base in GENERATED_REF_BASENAMES
-        or not os.path.isfile(norm)
-        or os.path.getsize(norm) <= 5000
-    ):
-        return
-    seen.add(norm)
-    out.append(norm)
-
-
-def discover_reference_candidates(include_legacy=False):
-    """Discovers candidate voice references in root and voices/ folders deterministically."""
-    seen = set()
-    out = []
-
-    for candidate in REFERENCE_CANDIDATES:
-        _add_unique_ref(seen, out, candidate)
-
-    # Support additional root/audio numbered or named voice_ref_* files without legacy "- Copy" junk
-    root_variants = []
-    for base_dir in (".", "audio"):
-        if os.path.isdir(base_dir):
-            for fname in sorted(os.listdir(base_dir), key=str.lower):
-                low = fname.lower()
-                if (
-                    low.startswith("voice_ref")
-                    and low.endswith(VOICE_EXTENSIONS)
-                    and " - copy" not in low
-                ):
-                    path = fname if base_dir == "." else os.path.join(base_dir, fname)
-                    root_variants.append(path)
-    for path in root_variants:
-        _add_unique_ref(seen, out, path)
-
-    # Scan dedicated multi-voice folders sorted predictably by filename
-    for folder in VOICE_POOL_DIRS:
-        if os.path.isdir(folder):
-            for fname in sorted(os.listdir(folder), key=str.lower):
-                if fname.lower().endswith(VOICE_EXTENSIONS):
-                    _add_unique_ref(seen, out, os.path.join(folder, fname))
-
-    if include_legacy or not out:
-        for candidate in LEGACY_REFERENCE_CANDIDATES:
-            _add_unique_ref(seen, out, candidate)
-
-    return out
-
-
-def validate_reference_audio(path):
-    """Verifies candidate clip is readable audio >= 5.5s with non-silent speech energy."""
-    if not os.path.isfile(path) or os.path.getsize(path) <= 5000:
-        return False, "file missing or too small"
-
-    try:
-        probe = subprocess.run(
-            [
-                "ffprobe", "-v", "error", "-select_streams", "a:0",
-                "-show_entries", "stream=codec_type",
-                "-show_entries", "format=duration",
-                "-of", "json", path,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        if probe.returncode != 0:
-            return False, "unreadable audio stream"
-        meta = json.loads(probe.stdout or "{}")
-        streams = meta.get("streams") or []
-        if not streams:
-            return False, "no audio stream found"
-        dur = float((meta.get("format") or {}).get("duration") or 0.0)
-        if dur < 5.5:
-            return False, f"duration {dur:.2f}s < 5.50s minimum"
-    except Exception as e:
-        return False, f"ffprobe failed ({e})"
-
-    mean_vol = None
-    max_vol = None
-    try:
-        vol = subprocess.run(
-            [
-                "ffmpeg", "-v", "info", "-t", "25", "-i", path,
-                "-af", "volumedetect", "-f", "null", "-",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=20,
-        )
-        stderr = vol.stderr or ""
-        m_mean = re.search(r"mean_volume:\s*([-\d.]+)\s*dB", stderr)
-        m_max = re.search(r"max_volume:\s*([-\d.]+)\s*dB", stderr)
-        if m_mean:
-            mean_vol = float(m_mean.group(1))
-        if m_max:
-            max_vol = float(m_max.group(1))
-        if max_vol is not None and max_vol <= -32.0:
-            return False, f"peak too low ({max_vol:.1f} dB)"
-        if mean_vol is not None and mean_vol <= -52.0:
-            return False, f"mean volume too silent ({mean_vol:.1f} dB)"
-    except Exception:
-        pass
-
-    info = f"{dur:.1f}s"
-    if mean_vol is not None:
-        info += f", mean {mean_vol:.1f} dB"
-    return True, info
-
-
-WHISPER_EXCLUDED_TOKENS = ("coach", "fm_male", "ruth_golding", "bright")
-WHISPER_PREFERRED_ORDER = (
-    "voice_06_meditations_gentle_male.wav",
-    "voice_07_mark_smith_velvet_male.wav",
-    "voice_02_david_clarke_british_male.wav",
-    "voice_ref.wav",
-)
-
-
-def list_valid_reference_files():
-    """Returns validated voice reference files; filters/orders calm whisper voices when using whisper presets."""
-    candidates = discover_reference_candidates(include_legacy=False)
-    valid = []
-    for path in candidates:
-        ok, info = validate_reference_audio(path)
-        if ok:
-            valid.append(path)
-        else:
-            print(f"WARNING: Skipping invalid voice reference '{path}': {info}")
-
-    if valid and not VOICE_REFERENCE_FILE and PEDALBOARD_PRESET in ("intimate_2am", "calm_whisper", "whisper_intimate"):
-        calm_only = [
-            p for p in valid
-            if not any(tok in os.path.basename(p).lower() for tok in WHISPER_EXCLUDED_TOKENS)
-            and os.path.basename(p).lower() != "voice_ref.wav"
-        ]
-        if calm_only:
-            order_map = {name: idx for idx, name in enumerate(WHISPER_PREFERRED_ORDER)}
-            calm_only.sort(key=lambda p: (order_map.get(os.path.basename(p).lower(), 99), p.lower()))
-            return calm_only
-    return valid
-
-
-def _match_explicit_reference(explicit, valid_paths):
-    target = explicit.strip().replace("\\", "/")
-    target_low = target.lower()
-    if not target_low:
-        return None
-    for p in valid_paths:
-        if p.lower() == target_low:
-            return p
-    for p in valid_paths:
-        base = os.path.basename(p).lower()
-        stem = os.path.splitext(base)[0]
-        if target_low in (base, stem):
-            return p
-    partial = [p for p in valid_paths if target_low in p.lower()]
-    return partial[0] if len(partial) == 1 else None
-
-
-def select_reference_from_pool(
-    valid_paths,
-    selection_mode=None,
-    explicit_ref=None,
-    run_number=None,
-    run_id=None,
-    payload_obj=None,
-):
-    """Selects exactly one validated voice reference for the current video."""
-    p_obj = payload if payload_obj is None else payload_obj
-    explicit = (
-        explicit_ref
-        if explicit_ref is not None
-        else (
-            VOICE_REFERENCE_FILE
-            or str(
-                p_obj.get("voice")
-                or p_obj.get("voice_ref")
-                or p_obj.get("voice_reference_file")
-                or ""
-            ).strip()
-        )
-    )
-    if explicit:
-        matched = _match_explicit_reference(explicit, valid_paths)
-        if matched:
-            return matched
-        return None
-
-    if not valid_paths:
-        return None
-    if len(valid_paths) == 1:
-        return valid_paths[0]
-
-    mode = (selection_mode or VOICE_SELECTION_MODE or "rotate").strip().lower()
-    if mode == "first":
-        return valid_paths[0]
-
-    r_id = run_id if run_id is not None else os.environ.get("GITHUB_RUN_ID", "").strip()
-    r_row = str(p_obj.get("row_id") or "").strip()
-    if mode == "random":
-        if r_id:
-            rng = random.Random(f"{r_id}-{r_row or row_id}")
-            return rng.choice(valid_paths)
-        return random.SystemRandom().choice(valid_paths)
-
-    r_num = (
-        str(run_number).strip()
-        if run_number is not None
-        else os.environ.get("GITHUB_RUN_NUMBER", "").strip()
-    )
-    if r_num.isdigit() and int(r_num) >= 1:
-        seq = int(r_num)
-    elif r_row.isdigit() and int(r_row) >= 1:
-        seq = int(r_row)
-    else:
-        seq = 1
-    return valid_paths[(seq - 1) % len(valid_paths)]
-
-
-def find_reference_file():
-    explicit = (
-        VOICE_REFERENCE_FILE
-        or str(
-            payload.get("voice")
-            or payload.get("voice_ref")
-            or payload.get("voice_reference_file")
-            or ""
-        ).strip()
-    )
-    if explicit:
-        norm_explicit = os.path.normpath(explicit).replace("\\", "/")
-        if os.path.isfile(norm_explicit) and os.path.getsize(norm_explicit) > 5000:
-            ok, info = validate_reference_audio(norm_explicit)
-            if ok:
-                print(f"Using explicit voice reference: {norm_explicit} ({info})")
-                return norm_explicit
-            print(f"ERROR: Explicit voice reference '{norm_explicit}' invalid: {info}")
-            return None
-
-    valid_paths = list_valid_reference_files()
-    chosen = select_reference_from_pool(valid_paths, explicit_ref=explicit or None)
-    if explicit and not chosen:
-        print(f"ERROR: Requested voice reference '{explicit}' was not found in valid pool: {valid_paths}")
-        return None
-
-    if len(valid_paths) > 1 and chosen:
-        print(
-            f"Voice pool ({len(valid_paths)} valid, mode={VOICE_SELECTION_MODE}): "
-            f"{valid_paths} -> selected '{chosen}'"
-        )
-    elif chosen:
-        print(f"Voice reference found: {chosen}")
-    return chosen
-
-
-def compact_reference_for_chatterbox(in_wav, out_wav):
-    """
-    Trims excess dead silence (>0.26s -> 0.17s with cosine crossfade) so all spoken
-    phrases fit cleanly inside Chatterbox's 6s encoder and 10s decoder windows
-    without altering EQ, dynamics, or speech transients.
-    """
-    try:
-        audio, sr = sf.read(in_wav, dtype="float32")
-        if audio.ndim > 1:
-            audio = audio.mean(axis=1)
-        frame_n = max(1, int(0.020 * sr))
-        n_frames = len(audio) // frame_n
-        if n_frames < 20:
-            return in_wav
-
-        frames = audio[:n_frames * frame_n].reshape(n_frames, frame_n)
-        rms = np.sqrt(np.mean(frames * frames, axis=1))
-        nonzero = rms[rms > 1e-5]
-        active_rms = float(np.percentile(nonzero, 85)) if len(nonzero) else 0.05
-        thresh = max(1e-4, active_rms * 0.04)
-        is_sil = rms < thresh
-
-        runs = []
-        i = 0
-        while i < len(is_sil):
-            if is_sil[i]:
-                j = i
-                while j < len(is_sil) and is_sil[j]:
-                    j += 1
-                runs.append((i, j))
-                i = j
-            else:
-                i += 1
-
-        if not runs:
-            return in_wav
-
-        chunks = []
-        cur = 0
-        keep_head = int(0.10 * sr)
-        keep_tail = int(0.08 * sr)
-        min_sil = int(0.26 * sr)
-        xfade = int(0.015 * sr)
-        lead_pad = int(0.06 * sr)
-        trail_pad = int(0.10 * sr)
-
-        for a, b in runs:
-            s0 = a * frame_n
-            s1 = min(len(audio), b * frame_n)
-            dur_s = (s1 - s0) / float(sr)
-            if s0 == 0 and dur_s > 0.06:
-                chunks.append(audio[max(0, s1 - lead_pad):s1])
-                cur = s1
-            elif s1 >= len(audio) - frame_n and dur_s > 0.12:
-                chunks.append(audio[cur:min(len(audio), s0 + trail_pad)])
-                cur = len(audio)
-            elif (s1 - s0) > min_sil:
-                part_a = audio[cur:min(len(audio), s0 + keep_head)]
-                seg_b_start = max(s0 + keep_head, s1 - keep_tail)
-                part_b = audio[seg_b_start:s1]
-                if len(part_a) >= xfade and len(part_b) >= xfade:
-                    alpha = 0.5 * (1.0 - np.cos(np.pi * np.arange(xfade, dtype=np.float32) / xfade))
-                    blended = part_a[-xfade:] * (1.0 - alpha) + part_b[:xfade] * alpha
-                    chunks.append(part_a[:-xfade])
-                    chunks.append(blended)
-                    chunks.append(part_b[xfade:])
-                else:
-                    chunks.append(part_a)
-                    chunks.append(part_b)
-                cur = s1
-
-        if cur < len(audio):
-            chunks.append(audio[cur:])
-
-        compacted = np.concatenate(chunks).astype(np.float32) if chunks else audio
-        if len(compacted) < int(4.0 * sr):
-            return in_wav
-
-        sf.write(out_wav, compacted, sr, subtype="PCM_16")
-        print(
-            f"Reference conditioning compacted: {len(audio) / sr:.2f}s -> "
-            f"{len(compacted) / sr:.2f}s ({out_wav})"
-        )
-        return out_wav
-    except Exception as e:
-        print(f"Reference pause compaction skipped: {e}")
-        return in_wav
-
-
-def prepare_reference_voice_clip():
-    """
-    Returns (None, None) when USE_DEFAULT_VOICE=1 so Chatterbox Standard uses its
-    built-in default voice. Otherwise prepares:
-      - analysis_clip ('voice_ref_24k.wav'): unprocessed 24 kHz mono PCM (up to 30s)
-      - cond_clip ('voice_ref_cond_24k.wav'): silence-compacted 24 kHz clip for Chatterbox
-    """
-    if USE_DEFAULT_VOICE:
-        print("USE_DEFAULT_VOICE=1: skipping reference clip to use Chatterbox Standard's built-in voice.")
-        return None, None
-
-    found = find_reference_file()
-    out = "voice_ref_24k.wav"
-    cond_out = "voice_ref_cond_24k.wav"
-
-    if found:
-        print(f"Using voice reference: {found}")
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", found,
-                    "-vn", "-ss", "0", "-t", "40", "-af", "anull",
-                    "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le",
-                    out
-                ],
-                check=True,
-                capture_output=True
-            )
-            dur = get_duration(out)
-            if os.path.exists(out) and os.path.getsize(out) > 5000 and dur > 5.5:
-                print(f"Reference ready: {out} ({dur:.2f}s)")
-                cond_clip = compact_reference_for_chatterbox(out, cond_out)
-                return cond_clip, out
-        except Exception as e:
-            print(f"Reference preparation failed: {e}")
-
-        raise RuntimeError(
-            "Voice reference could not be prepared or is shorter than 5.5s. "
-            "Please check your uploaded voice_ref.wav / MP3 file."
-        )
-
-    if not ALLOW_VOICE_FALLBACK:
-        raise FileNotFoundError(
-            "No voice reference found. Upload 'voice_ref.wav' (or MP3) to the repository root, "
-            "set USE_DEFAULT_VOICE=1 for Chatterbox's built-in voice, or set ALLOW_VOICE_FALLBACK=1."
-        )
-
-    try:
-        import edge_tts
-        is_female = ("female" in DEFAULT_VOICE_GENDER)
-        seed_voice = (
-            "en-US-AvaMultilingualNeural"
-            if is_female
-            else "en-GB-RyanNeural"
-        )
-        seed_text = (
-            "Sometimes the quietest moments in life carry the deepest meaning. "
-            "Take a slow breath, let the noise fade away, and listen closely to "
-            "what your heart has been trying to tell you."
-        )
-        print(f"Creating temporary reference using {seed_voice}")
-        communicate = edge_tts.Communicate(
-            seed_text, voice=seed_voice, rate="-8%", pitch="-2Hz"
-        )
-        asyncio.run(communicate.save("seed_ref.mp3"))
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-i", "seed_ref.mp3",
-                "-t", "15", "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le", out
-            ],
-            check=True
-        )
-        if os.path.exists(out) and os.path.getsize(out) > 5000:
-            return out, out
-    except Exception as e:
-        print(f"Automatic reference creation failed: {e}")
-
-    return None, None
-
-
-# ============================================================================
-# 12. SPEAKER EMBEDDING, 1-OCTAVE SPECTRAL MATCH, PITCH & BIDIRECTIONAL SPEED
-# ============================================================================
-
-def _unit(v):
-    v = np.asarray(v, dtype=np.float32).reshape(-1)
-    n = float(np.linalg.norm(v))
-    return v / n if n > 0 else v
-
-
-def load_reference_embedding(tts_model, ref_clip):
-    try:
-        import librosa
-        ref16, _ = librosa.load(ref_clip, sr=16000)
-        emb = tts_model.ve.embeds_from_wavs(
-            [ref16], sample_rate=16000, as_spk=True
-        )
-        return _unit(emb)
-    except Exception as e:
-        print(f"Reference embedding skipped: {e}")
-        return None
-
-
-def voice_similarity(tts_model, ref_emb, wav_np, sr):
-    if ref_emb is None:
-        return None
-    try:
-        import librosa
-        w16 = (
-            librosa.resample(
-                wav_np.astype(np.float32), orig_sr=sr, target_sr=16000
-            )
-            if sr != 16000
-            else wav_np.astype(np.float32)
-        )
-        emb = tts_model.ve.embeds_from_wavs(
-            [w16], sample_rate=16000, as_spk=True
-        )
-        return float(np.dot(ref_emb, _unit(emb)))
-    except Exception as e:
-        print(f"Similarity calculation skipped: {e}")
-        return None
-
-
-# Non-overlapping 1-octave spacing prevents bell-filter stacking around 6-7 kHz
-MATCH_BAND_CENTERS = [125, 250, 500, 1000, 2000, 4000, 8000]
-
-
-def _speech_band_levels(path):
-    y, sr = sf.read(path, dtype="float32")
-    if y.ndim > 1:
-        y = y.mean(axis=1)
-    n_fft, hop = 2048, 512
-    if len(y) < n_fft * 4:
-        return None
-
-    win = np.hanning(n_fft).astype(np.float32)
-    frames = np.lib.stride_tricks.sliding_window_view(y, n_fft)[::hop] * win
-    power = np.abs(np.fft.rfft(frames, axis=1)) ** 2
-    frame_energy = power.sum(axis=1)
-    peak = float(frame_energy.max())
-    if peak <= 0:
-        return None
-
-    keep = frame_energy > peak * 10 ** (-3.5)
-    if int(keep.sum()) < 10:
-        return None
-
-    ltas = power[keep].mean(axis=0)
-    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
-    levels = {}
-    for fc in MATCH_BAND_CENTERS:
-        lo = fc / (2 ** 0.5)
-        hi = fc * (2 ** 0.5)
-        if hi > (sr / 2) * 0.95:
-            continue
-        sel = (freqs >= lo) & (freqs < hi)
-        if sel.any():
-            levels[fc] = 10.0 * np.log10(float(ltas[sel].mean()) + 1e-12)
-    return levels
-
-
-def build_spectral_match_filter(ref_path, gen_path):
-    if SPECTRAL_MATCH_STRENGTH <= 0:
-        return ""
-    try:
-        ref = _speech_band_levels(ref_path)
-        gen = _speech_band_levels(gen_path)
-        if not ref or not gen:
-            return ""
-        common = [f for f in MATCH_BAND_CENTERS if f in ref and f in gen]
-        if len(common) < 4:
-            return ""
-        raw_diffs = {f: ref[f] - gen[f] for f in common}
-        offset = float(np.median(list(raw_diffs.values())))
-        filters = []
-        for f in common:
-            diff = raw_diffs[f] - offset
-            max_pos = SPECTRAL_MATCH_HF_MAX_BOOST_DB if f >= 4000 else SPECTRAL_MATCH_MAX_DB
-            gain = float(
-                np.clip(
-                    diff * SPECTRAL_MATCH_STRENGTH,
-                    -SPECTRAL_MATCH_MAX_DB,
-                    max_pos
-                )
-            )
-            print(f"Tone match {f:>4} Hz: {gain:+.2f} dB")
-            if abs(gain) >= 0.4:
-                filters.append(f"equalizer=f={f}:width_type=o:w=0.7:g={gain:.2f}")
-        return ",".join(filters)
-    except Exception as e:
-        print(f"Spectral matching skipped: {e}")
-        return ""
-
-
-def median_pitch_hz(path):
-    try:
-        import librosa
-        y, sr = librosa.load(path, sr=16000)
-        f0, _, _ = librosa.pyin(y, fmin=50, fmax=350, sr=sr)
-        f0 = f0[~np.isnan(f0)]
-        return float(np.median(f0)) if len(f0) else None
-    except Exception:
-        return None
-
-
-def median_pitch_hz_array(wav, sr):
-    """Fast in-memory median F0 estimator covering baritone through expressive female F0 (50-350 Hz)."""
-    try:
-        import librosa
-        w = (
-            librosa.resample(wav.astype(np.float32), orig_sr=sr, target_sr=16000)
-            if sr != 16000
-            else wav.astype(np.float32)
-        )
-        f0 = librosa.yin(w, fmin=50, fmax=350, sr=16000, frame_length=2048, hop_length=256)
-        rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
-        n = min(len(f0), len(rms))
-        if not n:
-            return None
-        f0, rms = f0[:n], rms[:n]
-        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 340)
-        return float(np.median(f0[ok])) if int(ok.sum()) >= 8 else None
-    except Exception:
-        return None
-
-
-def pitch_variation(wav, sr):
-    """Secondary pitch-contour spread estimator (supports 50-350 Hz F0)."""
-    try:
-        import librosa
-        w = (
-            librosa.resample(
-                wav.astype(np.float32), orig_sr=sr, target_sr=16000
-            )
-            if sr != 16000
-            else wav.astype(np.float32)
-        )
-        f0 = librosa.yin(w, fmin=50, fmax=350, sr=16000, frame_length=2048, hop_length=256)
-        rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
-        n = min(len(f0), len(rms))
-        f0, rms = f0[:n], rms[:n]
-        if not n:
-            return 0.0
-        ok = (rms > 0.1 * rms.max()) & (f0 > 52) & (f0 < 340)
-        if int(ok.sum()) < 15:
-            return 0.0
-        lf = np.log(f0[ok])
-        return float(np.percentile(lf, 95) - np.percentile(lf, 5))
-    except Exception:
-        return 0.0
-
-
-def trim_take_edges(wav_np, sr):
-    """Gently trims excessive dead silence and low-level Chatterbox linger tails."""
-    audio = np.asarray(wav_np, dtype=np.float32)
-    frame_n = max(1, int(0.010 * sr))
-    n_frames = len(audio) // frame_n
-    if n_frames < 10:
-        return audio
-    frames = audio[:n_frames * frame_n].reshape(n_frames, frame_n)
-    rms = np.sqrt(np.mean(frames * frames, axis=1))
-    nonzero = rms[rms > 1e-5]
-    active_rms = float(np.percentile(nonzero, 85)) if len(nonzero) else 0.05
-    lead_thresh = max(1e-4, active_rms * 0.018)
-    tail_thresh = max(1e-4, active_rms * 0.045)
-    lead_active = np.where(rms >= lead_thresh)[0]
-    tail_active = np.where(rms >= tail_thresh)[0]
-    if not len(lead_active) or not len(tail_active):
-        return audio
-    start_idx = max(0, int(lead_active[0]) * frame_n - int(0.08 * sr))
-    end_idx = min(len(audio), (int(tail_active[-1]) + 1) * frame_n + int(0.14 * sr))
-    if end_idx <= start_idx + int(sr * 0.25):
-        return audio
-    return audio[start_idx:end_idx]
-
-
-def frame_pitch_jitter(wav, sr, buzz_floor_hz=70.0):
-    """
-    Measures frame-to-frame F0 jitter (semitones) and sub-floor gravelly buzz ratio.
-    Lower values indicate smoother, less robotic/metallic speech synthesis.
-    """
-    try:
-        import librosa
-        w = (
-            librosa.resample(wav.astype(np.float32), orig_sr=sr, target_sr=16000)
-            if sr != 16000
-            else wav.astype(np.float32)
-        )
-        f0 = librosa.yin(w, fmin=50, fmax=350, sr=16000, frame_length=2048, hop_length=256)
-        rms = librosa.feature.rms(y=w, frame_length=2048, hop_length=256)[0]
-        n = min(len(f0), len(rms))
-        if n < 4:
-            return 0.0, 0.0
-        f0, rms = f0[:n], rms[:n]
-        ok = (rms > 0.12 * rms.max()) & (f0 > 52) & (f0 < 340)
-        if int(ok.sum()) < 8:
-            return 0.0, 0.0
-        pair_ok = ok[:-1] & ok[1:]
-        if not np.any(pair_ok):
-            return 0.0, float((f0[ok] < buzz_floor_hz).mean())
-        steps = np.abs(12.0 * np.log2(f0[1:][pair_ok] / f0[:-1][pair_ok]))
-        steps = steps[steps < 5.0]
-        mean_jitter = float(np.mean(steps)) if len(steps) else 0.0
-        sub_buzz = float((f0[ok] < buzz_floor_hz).mean())
-        return mean_jitter, sub_buzz
-    except Exception:
-        return 0.0, 0.0
-
-
-def trailing_pitch_spike(wav, sr, take_f0):
-    """
-    Detects unnatural upward sing-song/warble artifacts in the final 0.45s of a take
-    (e.g., Chatterbox stretching the final vowel upward). Returns penalty >= 0.0.
-    """
-    if not take_f0 or take_f0 <= 0 or len(wav) < int(sr * 0.7):
-        return 0.0
-    try:
-        tail = wav[-int(sr * 0.45):]
-        tail_f0 = median_pitch_hz_array(tail, sr)
-        if tail_f0 and tail_f0 > take_f0 * 1.28:
-            return float(np.clip((tail_f0 / take_f0 - 1.28) * 0.15, 0.0, 0.08))
-    except Exception:
-        pass
-    return 0.0
-
-
-def align_stanza_pitch_samples(wav_np, sr, f_ref, f_take):
-    """
-    Applies a clamped formant-preserving pitch alignment only when a chunk's
-    median F0 drifts >= 1.20 semitones from the reference voice (preserves raw
-    natural vocal fry and micro-inflections on normal takes).
-    """
-    if PITCH_MATCH_STRENGTH <= 0 or not f_ref or not f_take or f_ref <= 0 or f_take <= 0:
-        return wav_np
-    semitones_diff = float(12.0 * np.log2(f_ref / f_take))
-    if abs(semitones_diff) < 1.20:
-        return wav_np
-
-    nudge_st = float(np.clip(semitones_diff * PITCH_MATCH_STRENGTH, -1.6, 1.6))
-    pitch_ratio = float(2.0 ** (nudge_st / 12.0))
-    try:
-        sf.write("_stanza_pitch_in.wav", np.asarray(wav_np, dtype=np.float32), sr)
-        for af in [
-            f"rubberband=pitch={pitch_ratio:.4f}:formant=preserved:pitchq=quality:transients=crisp:window=short",
-            f"rubberband=pitch={pitch_ratio:.4f}:formant=preserved:transients=crisp",
-        ]:
-            try:
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", "_stanza_pitch_in.wav",
-                        "-af", af, "-ar", str(sr), "-ac", "1",
-                        "_stanza_pitch_out.wav"
-                    ],
-                    check=True,
-                    capture_output=True
-                )
-                out, _ = sf.read("_stanza_pitch_out.wav", dtype="float32")
-                if out.ndim > 1:
-                    out = out.mean(axis=1)
-                if len(out) >= int(sr * 0.25):
-                    print(f"Stanza pitch nudge: {f_take:.1f} Hz -> {nudge_st:+.2f} st")
-                    return out
-            except Exception:
-                continue
-    except Exception as e:
-        print(f"Stanza pitch nudge skipped: {e}")
-    return wav_np
 
 
 def find_clause_split_offset(wav_np, sr, target_ratio=0.50):
@@ -1840,44 +976,6 @@ def adjust_speed(samples, sr, speed):
     return samples
 
 
-def apply_gentle_pitch_match(in_wav, out_wav, f_ref, f_gen):
-    """
-    Applies a clamped, formant-preserving pitch nudge only when global generated median F0
-    drifts >= 0.95 semitones from the reference voice (avoids double Rubberband blurring on minor shifts).
-    """
-    if PITCH_MATCH_STRENGTH <= 0 or not f_ref or not f_gen or f_ref <= 0 or f_gen <= 0:
-        return in_wav
-
-    semitones_diff = float(12.0 * np.log2(f_ref / f_gen))
-    if abs(semitones_diff) < 0.95:
-        return in_wav
-
-    nudge_st = float(np.clip(semitones_diff * PITCH_MATCH_STRENGTH, -1.2, 1.2))
-    pitch_ratio = float(2.0 ** (nudge_st / 12.0))
-    filters = [
-        f"rubberband=pitch={pitch_ratio:.4f}:formant=preserved:pitchq=quality:transients=crisp:window=short",
-        f"rubberband=pitch={pitch_ratio:.4f}:formant=preserved:transients=crisp",
-    ]
-    for af in filters:
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", in_wav,
-                    "-af", af, "-ar", "24000", "-ac", "1", "-c:a", "pcm_f32le",
-                    out_wav
-                ],
-                check=True,
-                capture_output=True
-            )
-            if os.path.exists(out_wav) and os.path.getsize(out_wav) > 2000:
-                print(f"Applied formant-preserving pitch alignment: {nudge_st:+.2f} semitones (ratio={pitch_ratio:.4f}).")
-                return out_wav
-        except Exception as e:
-            print(f"Pitch alignment skipped ({af}): {e}")
-
-    return in_wav
-
-
 def prepare_tts_text(text):
     text = strip_audio_tags(text)
     text = (
@@ -1890,7 +988,7 @@ def prepare_tts_text(text):
 
 
 # ============================================================================
-# 13. MAIN CHATTERBOX STANDARD VOICE GENERATOR + SPOTIFY PEDALBOARD MASTERING
+# 12. KOKORO-82M + LAVASR + SPOTIFY PEDALBOARD VOICE GENERATOR
 # ============================================================================
 
 def _record_stanza_split(splits_out, raw_stanza_text, wav_np, sr):
@@ -2194,65 +1292,8 @@ def generate_kokoro_voiceover(phrase_stanzas, phrases):
     return sentence_start_times, sentence_end_times
 
 
-def generate_edge_tts_voiceover(phrases, voice_name="en-US-AndrewMultilingualNeural", rate="-10%", pitch="-6Hz", raw_stanzas=None):
-    """
-    Generates crystal-clear, zero-vocoder-buzz speech via Microsoft Edge Neural voices,
-    preserving stanza pauses and exact caption timestamps.
-    Returns (sentence_start_times, sentence_end_times).
-    """
-    import edge_tts
-
-    global LAST_STANZA_SPLIT_OFFSETS
-    LAST_STANZA_SPLIT_OFFSETS = []
-    sr = 24000
-    segments = []
-    cumulative_samples = 0
-    sentence_start_times = []
-    sentence_end_times = []
-    pause_rng = random.Random(VOICE_SEED)
-    total_phrases = len(phrases)
-
-    for i, phrase in enumerate(phrases):
-        sent_start_sec = round(VO_START_DELAY + (cumulative_samples / float(sr)), 2)
-        sentence_start_times.append(sent_start_sec)
-        print(f"\nGenerating Edge-TTS stanza {i + 1}/{total_phrases} ({voice_name})")
-        print(f"Start: {sent_start_sec:.2f}s | Text: {phrase}")
-
-        tmp_mp3 = f"_edge_stanza_{i}.mp3"
-        tmp_wav = f"_edge_stanza_{i}.wav"
-        communicate = edge_tts.Communicate(phrase, voice=voice_name, rate=rate, pitch=pitch)
-        asyncio.run(communicate.save(tmp_mp3))
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", tmp_mp3, "-ar", str(sr), "-ac", "1", "-c:a", "pcm_f32le", tmp_wav],
-            check=True,
-            capture_output=True
-        )
-        wav_np, _ = sf.read(tmp_wav, dtype="float32")
-        if wav_np.ndim > 1:
-            wav_np = wav_np.mean(axis=1)
-        wav_np = trim_take_edges(wav_np, sr)
-        wav_np = adjust_speed(wav_np, sr, VOICE_SPEED)
-        wav_np = apply_edge_fade(wav_np, sr=sr, fade_ms=25)
-        stanza_raw = raw_stanzas[i] if raw_stanzas and i < len(raw_stanzas) else phrase
-        _record_stanza_split(LAST_STANZA_SPLIT_OFFSETS, stanza_raw, wav_np, sr)
-        segments.append(wav_np)
-        cumulative_samples += len(wav_np)
-        sentence_end_times.append(round(VO_START_DELAY + (cumulative_samples / float(sr)), 2))
-
-        if i < total_phrases - 1:
-            next_is_final = (i + 1 == total_phrases - 1)
-            pause_sec = FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
-            pause_sec *= pause_rng.uniform(0.92, 1.08)
-            pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
-            segments.append(pause_samples)
-            cumulative_samples += len(pause_samples)
-
-    segments.append(np.zeros(int(sr * 0.45), dtype=np.float32))
-    sf.write("voice_raw.wav", np.concatenate(segments), sr)
-    return sentence_start_times, sentence_end_times
-
-
-def generate_chatterbox_voiceover(text):
+def generate_voiceover(text):
+    """Synthesizes Kokoro-82M + LavaSR speech and applies Pedalboard + R128 mastering."""
     global LAST_STANZA_SPLIT_OFFSETS
     LAST_STANZA_SPLIT_OFFSETS = []
     ensure_assets()
@@ -2272,419 +1313,115 @@ def generate_chatterbox_voiceover(text):
         ]
         phrases = list(phrase_stanzas)
 
-    if USE_DEFAULT_VOICE and VOICE_MODEL != "standard":
-        raise ValueError(
-            "USE_DEFAULT_VOICE=1 requires VOICE_MODEL=standard "
-            "(Chatterbox Turbo has no built-in default voice)."
-        )
+    sentence_start_times, sentence_end_times = generate_kokoro_voiceover(
+        phrase_stanzas, phrases
+    )
+    if not (os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000):
+        raise RuntimeError("Kokoro voiceover generation did not produce a valid audio file.")
 
-    sentence_start_times = []
-    sentence_end_times = []
-    raw_generated = False
-    similarities = []
-    ref_f0 = None
-    ref_var = None
-    cond_clip = None
-    analysis_clip = None
+    # Broadcast Mastering: Spotify Pedalboard DSP -> FFmpeg De-Esser & Loudnorm
+    raw_input = "voice_raw.wav"
+    effective_preset = PEDALBOARD_PRESET
+    m_cfg = MASTER_EQ_PROFILES.get(effective_preset, MASTER_EQ_PROFILES["intimate_2am"])
+    deesser_filter = m_cfg["deess"]
+    loudnorm_filter = f"loudnorm=I={m_cfg['lufs']}:TP=-1.5:LRA={m_cfg['lra']}"
+    master_sr = 48000 if USE_LAVASR else 44100
 
-    if VOICE_ENGINE == "kokoro":
-        sentence_start_times, sentence_end_times = generate_kokoro_voiceover(
-            phrase_stanzas, phrases
-        )
-        raw_generated = (
-            os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000
-        )
-    elif VOICE_ENGINE in ("edge_andrew", "edge_ryan"):
-        voice_name = (
-            "en-US-AndrewMultilingualNeural"
-            if VOICE_ENGINE == "edge_andrew"
-            else "en-GB-RyanNeural"
-        )
-        pitch_arg = "-6Hz" if VOICE_ENGINE == "edge_andrew" else "-8Hz"
-        sentence_start_times, sentence_end_times = generate_edge_tts_voiceover(
-            phrases, voice_name=voice_name, rate="-10%", pitch=pitch_arg, raw_stanzas=phrase_stanzas
-        )
-        raw_generated = (
-            os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000
-        )
-    else:
-        cond_clip, analysis_clip = prepare_reference_voice_clip()
-
-    try:
-        if raw_generated:
-            pass
-        elif VOICE_MODEL not in ("standard", "turbo"):
-            raise ValueError("VOICE_MODEL must be standard or turbo.")
-
-        if not raw_generated:
-            use_standard = (VOICE_MODEL == "standard")
-
-            if use_standard:
-                from chatterbox.tts import ChatterboxTTS
-                print("Loading Chatterbox Standard on CPU...")
-                tts_model = ChatterboxTTS.from_pretrained(device="cpu")
-            else:
-                from chatterbox.tts_turbo import ChatterboxTurboTTS
-                print("Loading Chatterbox Turbo on CPU...")
-                tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu")
-
-            sr = int(getattr(tts_model, "sr", 24000))
-            ref_emb = None
-            voice_prof = compute_adaptive_voice_profile(
-                None,
-                VOICE_TEMPERATURE,
-                VOICE_EXAGGERATION,
-                VOICE_CFG_WEIGHT,
-                PEDALBOARD_PRESET,
-                explicit_temp=_EXPLICIT_VOICE_TEMP,
-                explicit_exag=_EXPLICIT_VOICE_EXAG,
-                explicit_cfg=_EXPLICIT_VOICE_CFG,
-            )
-
-            if cond_clip and os.path.exists(cond_clip):
-                if analysis_clip and os.path.exists(analysis_clip):
-                    ref_audio, ref_sr = sf.read(analysis_clip, dtype="float32")
-                    if ref_audio.ndim > 1:
-                        ref_audio = ref_audio.mean(axis=1)
-                    ref_f0 = median_pitch_hz(analysis_clip)
-                    ref_var = pitch_variation(ref_audio, ref_sr)
-                    if ref_f0:
-                        print(f"Reference vocal profile: median_f0={ref_f0:.1f} Hz, pitch_var={ref_var:.3f}")
-                        voice_prof = compute_adaptive_voice_profile(
-                            ref_f0,
-                            VOICE_TEMPERATURE,
-                            VOICE_EXAGGERATION,
-                            VOICE_CFG_WEIGHT,
-                            PEDALBOARD_PRESET,
-                            explicit_temp=_EXPLICIT_VOICE_TEMP,
-                            explicit_exag=_EXPLICIT_VOICE_EXAG,
-                            explicit_cfg=_EXPLICIT_VOICE_CFG,
-                        )
-                        print(
-                            f"Adaptive voice profile -> preset={voice_prof['preset']}, "
-                            f"temp={voice_prof['temp']:.2f}, exag={voice_prof['exag']:.2f}, "
-                            f"cfg={voice_prof['cfg']:.2f}, buzz_floor={voice_prof['buzz_floor_hz']:.1f} Hz"
-                        )
-                print("Preparing reference speaker conditionals...")
-                if use_standard:
-                    tts_model.prepare_conditionals(
-                        cond_clip, exaggeration=voice_prof["exag"]
-                    )
-                else:
-                    try:
-                        tts_model.prepare_conditionals(cond_clip, norm_loudness=True)
-                    except RuntimeError:
-                        tts_model.prepare_conditionals(cond_clip, norm_loudness=False)
-                ref_emb = load_reference_embedding(tts_model, cond_clip)
-            else:
-                print("Using Chatterbox Standard built-in default voice (1 take per stanza; no reference clip).")
-
-            if use_standard:
-                gen_kwargs = dict(
-                    temperature=voice_prof["temp"],
-                    repetition_penalty=1.20,
-                    min_p=0.05,
-                    top_p=1.0,
-                    exaggeration=voice_prof["exag"],
-                    cfg_weight=voice_prof["cfg"]
-                )
-            else:
-                gen_kwargs = dict(
-                    temperature=voice_prof["temp"],
-                    repetition_penalty=1.18,
-                    top_p=0.95
-                )
-
-            try:
-                import torch
-            except Exception:
-                torch = None
-
-            segments = []
-            cumulative_samples = 0
-            total_phrases = len(phrases)
-            pause_rng = random.Random(VOICE_SEED)
-
-            for i, phrase in enumerate(phrases):
-                sent_start_sec = round(
-                    VO_START_DELAY + (cumulative_samples / float(sr)), 2
-                )
-                sentence_start_times.append(sent_start_sec)
-
-                print(f"\nGenerating stanza {i + 1}/{total_phrases}")
-                print(f"Start: {sent_start_sec:.2f}s")
-                print(f"Text: {phrase}")
-
-                n_takes = VOICE_CANDIDATES if ref_emb is not None else 1
-                takes = []
-
-                for c in range(n_takes):
-                    if torch is not None:
-                        torch.manual_seed(VOICE_SEED + i * 101 + c * 13)
-
-                    wav_tensor = tts_model.generate(phrase, **gen_kwargs)
-                    wav_np = (
-                        wav_tensor.squeeze().detach().cpu().numpy().astype(np.float32)
-                    )
-                    if wav_np.ndim > 1:
-                        wav_np = wav_np.mean(axis=0)
-
-                    if len(wav_np) < int(sr * 0.25):
-                        raise RuntimeError("Generated speech segment is unexpectedly short.")
-
-                    wav_np = trim_take_edges(wav_np, sr)
-                    score = voice_similarity(tts_model, ref_emb, wav_np, sr)
-                    f0_take = median_pitch_hz_array(wav_np, sr)
-                    var = pitch_variation(wav_np, sr) if n_takes > 1 else 0.0
-                    jitter, sub_buzz = (
-                        frame_pitch_jitter(wav_np, sr, buzz_floor_hz=voice_prof["buzz_floor_hz"])
-                        if n_takes > 1
-                        else (0.0, 0.0)
-                    )
-                    tail_pen = trailing_pitch_spike(wav_np, sr, f0_take)
-                    dur_take = len(wav_np) / float(sr)
-                    expected_max_dur = max(3.6, len(phrase) * 0.145)
-                    dur_pen = 0.04 if dur_take > expected_max_dur else 0.0
-                    print(
-                        f"Take {c + 1}/{n_takes}: "
-                        f"similarity={score if score is None else round(score, 4)}, "
-                        f"f0={f0_take if f0_take is None else round(f0_take, 1)} Hz, "
-                        f"jitter={jitter:.2f}st, <{voice_prof['buzz_floor_hz']:.0f}Hz={sub_buzz*100:.0f}%, dur={dur_take:.2f}s"
-                        f"{' [tail-spike]' if tail_pen > 0 else ''}"
-                        f"{' [long-dur]' if dur_pen > 0 else ''}"
-                    )
-                    takes.append((wav_np, score, var, f0_take, tail_pen + dur_pen, jitter, sub_buzz))
-
-                scored = [t for t in takes if t[1] is not None]
-                if scored:
-                    top = max(t[1] for t in scored)
-                    close = [t for t in scored if t[1] >= top - 0.030]
-
-                    def _take_rank(t):
-                        _, sim, var_t, f0_t, glitch_pen, jit_t, buzz_t = t
-                        rank = sim - glitch_pen
-                        rank -= 0.08 * max(0.0, jit_t - voice_prof["jit_cap_st"])
-                        rank -= 0.10 * max(0.0, buzz_t - voice_prof["sub_buzz_grace"])
-                        if ref_f0 and f0_t and f0_t > 0:
-                            rank -= 0.09 * abs(np.log2(f0_t / ref_f0))
-                        if ref_var and ref_var > 0 and var_t > 0:
-                            rank -= 0.025 * abs(var_t - ref_var)
-                        return rank
-
-                    best_wav, best_score, best_var, best_f0, _, best_jit, _ = max(close, key=_take_rank)
-                    similarities.append(best_score)
-                    print(
-                        f"Selected take: similarity={best_score:.4f}, "
-                        f"f0={best_f0 if best_f0 is None else round(best_f0, 1)} Hz, "
-                        f"jitter={best_jit:.2f}st"
-                    )
-                else:
-                    best_wav, _, _, best_f0, _, _, _ = takes[0]
-
-                best_wav = align_stanza_pitch_samples(best_wav, sr, ref_f0, best_f0)
-                best_wav = adjust_speed(best_wav, sr, VOICE_SPEED)
-                best_wav = apply_edge_fade(best_wav, sr=sr, fade_ms=25)
-                _record_stanza_split(LAST_STANZA_SPLIT_OFFSETS, phrase_stanzas[i], best_wav, sr)
-                segments.append(best_wav)
-                cumulative_samples += len(best_wav)
-                sentence_end_times.append(round(VO_START_DELAY + (cumulative_samples / float(sr)), 2))
-
-                if i < total_phrases - 1:
-                    next_is_final = (i + 1 == total_phrases - 1)
-                    pause_sec = (
-                        FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
-                    )
-                    pause_sec *= pause_rng.uniform(0.94, 1.06)
-                    pause_samples = np.zeros(int(sr * pause_sec), dtype=np.float32)
-                    segments.append(pause_samples)
-                    cumulative_samples += len(pause_samples)
-
-            segments.append(np.zeros(int(sr * 0.45), dtype=np.float32))
-            sf.write("voice_raw.wav", np.concatenate(segments), sr)
-
-            if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
-                print("\nChatterbox voice generation completed.")
-                raw_generated = True
-                if VOICE_REPORT and similarities:
-                    print(
-                        "VOICE MATCH REPORT: "
-                        f"mean similarity={np.mean(similarities):.4f}; "
-                        f"minimum similarity={np.min(similarities):.4f}; "
-                        f"total takes selected={len(similarities)}"
-                    )
-
-    except Exception as e:
-        if not ALLOW_VOICE_FALLBACK:
-            raise RuntimeError(
-                f"Chatterbox voice generation failed: {e}. Strict mode is enabled. "
-                "Set ALLOW_VOICE_FALLBACK=1 to permit Edge-TTS fallback."
-            ) from e
-        print(f"Chatterbox error: {e}\nAttempting Edge-TTS fallback...")
-
-    # Edge-TTS Fallback (ONLY when ALLOW_VOICE_FALLBACK=1)
-    if not raw_generated and ALLOW_VOICE_FALLBACK:
-        sentence_start_times = []
-        sentence_end_times = []
+    pb_done = False
+    if USE_PEDALBOARD:
+        # Stage 1: Prepare float mono WAV at master sample rate before Pedalboard
+        pre_chain = [f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
         try:
-            import edge_tts
-            is_female = ("female" in DEFAULT_VOICE_GENDER)
-            fb_voice = (
-                "en-US-AvaMultilingualNeural"
-                if is_female
-                else "en-GB-RyanNeural"
-            )
-            clean_fb = " ... ".join(phrases)
-            print(f"Using Edge-TTS fallback: {fb_voice}")
-            communicate = edge_tts.Communicate(
-                clean_fb, voice=fb_voice, rate="-8%", pitch="-2Hz"
-            )
-            asyncio.run(communicate.save("voice_edge.mp3"))
             subprocess.run(
                 [
-                    "ffmpeg", "-y", "-i", "voice_edge.mp3",
-                    "-ar", "24000", "-ac", "1", "voice_raw.wav"
+                    "ffmpeg", "-y", "-i", raw_input,
+                    "-af", ",".join(pre_chain),
+                    "-ar", str(master_sr), "-ac", "1", "-c:a", "pcm_f32le",
+                    "voice_44k.wav"
+                ],
+                check=True,
+                capture_output=True
+            )
+            # Stage 2: Spotify Pedalboard C++ studio EQ, compression, optional room, and limiter
+            pb_done = apply_pedalboard_mastering(
+                "voice_44k.wav",
+                "voice_pb.wav",
+                preset=effective_preset,
+                room_amount=VOICE_ROOM,
+            )
+        except Exception as e_pre:
+            print(f"Pedalboard pre-stage skipped: {e_pre}")
+
+    if pb_done:
+        # Stage 3: FFmpeg sibilance control -> dual-mono stereo -> EBU R128 loudness (stereo BEFORE loudnorm so mono-to-stereo doesn't add ~+3 dB)
+        finish_chain = [
+            deesser_filter,
+            "pan=stereo|c0=c0|c1=c0",
+            loudnorm_filter,
+        ]
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", "voice_pb.wav",
+                    "-af", ",".join(finish_chain),
+                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
             )
-            if os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000:
-                raw_generated = True
-        except Exception as e:
-            print(f"Edge-TTS fallback failed: {e}")
-
-    # Broadcast Mastering: Optional Pitch Calibration & Ref Spectral Match -> Spotify Pedalboard -> FFmpeg De-Esser & Loudnorm
-    if raw_generated:
-        raw_input = "voice_raw.wav"
-        match_eq = ""
-        if analysis_clip and os.path.exists(analysis_clip):
-            print("\nComparing reference and generated voice tone...")
-            f_ref = ref_f0 or median_pitch_hz(analysis_clip)
-            f_gen = median_pitch_hz(raw_input)
-            if f_ref and f_gen:
-                if VOICE_REPORT:
-                    print(
-                        f"PITCH REPORT: reference={f_ref:.1f} Hz, "
-                        f"generated={f_gen:.1f} Hz"
-                    )
-                raw_input = apply_gentle_pitch_match(
-                    raw_input, "voice_raw_pitched.wav", f_ref, f_gen
-                )
-            match_eq = build_spectral_match_filter(analysis_clip, raw_input)
-        elif VOICE_REPORT:
-            f_gen = median_pitch_hz(raw_input)
-            if f_gen:
-                print(f"PITCH REPORT (built-in voice): generated={f_gen:.1f} Hz")
-
-        effective_preset = (
-            voice_prof["preset"]
-            if VOICE_ENGINE not in ("kokoro", "edge_andrew", "edge_ryan") and "voice_prof" in locals()
-            else PEDALBOARD_PRESET
-        )
-        m_cfg = MASTER_EQ_PROFILES.get(effective_preset, MASTER_EQ_PROFILES["intimate_2am"])
-        deesser_filter = m_cfg["deess"]
-        loudnorm_filter = f"loudnorm=I={m_cfg['lufs']}:TP=-1.5:LRA={m_cfg['lra']}"
-        master_sr = 48000 if (VOICE_ENGINE == "kokoro" and USE_LAVASR) else 44100
-
-        pb_done = False
-        if USE_PEDALBOARD:
-            # Stage 1: Prepare float mono WAV at master sample rate (+ optional reference tone match) before Pedalboard
-            pre_chain = [f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
-            if match_eq:
-                pre_chain.append(match_eq)
-            try:
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", raw_input,
-                        "-af", ",".join(pre_chain),
-                        "-ar", str(master_sr), "-ac", "1", "-c:a", "pcm_f32le",
-                        "voice_44k.wav"
-                    ],
-                    check=True,
-                    capture_output=True
-                )
-                # Stage 2: Spotify Pedalboard C++ studio EQ, compression, optional room, and limiter
-                pb_done = apply_pedalboard_mastering(
-                    "voice_44k.wav",
-                    "voice_pb.wav",
-                    preset=effective_preset,
-                    room_amount=VOICE_ROOM,
-                )
-            except Exception as e_pre:
-                print(f"Pedalboard pre-stage skipped: {e_pre}")
-
-        if pb_done:
-            # Stage 3: FFmpeg sibilance control -> dual-mono stereo -> EBU R128 loudness (stereo BEFORE loudnorm so mono-to-stereo doesn't add ~+3 dB)
-            finish_chain = [
-                deesser_filter,
-                "pan=stereo|c0=c0|c1=c0",
-                loudnorm_filter,
-            ]
-            try:
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", "voice_pb.wav",
-                        "-af", ",".join(finish_chain),
-                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                    ],
-                    check=True
-                )
-            except Exception as e_fin:
-                print(f"Post-Pedalboard finishing fallback: {e_fin}")
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", "voice_pb.wav",
-                        "-af", f"pan=stereo|c0=c0|c1=c0,{loudnorm_filter}",
-                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                    ],
-                    check=True
-                )
-        else:
-            # Pure FFmpeg fallback chain driven from MASTER_EQ_PROFILES
-            chain = [
-                f"aformat=sample_rates={master_sr}:channel_layouts=mono",
-                f"highpass=f={m_cfg['hp']:.0f}",
-                f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}",
-                f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}",
-                f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}",
-                f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}",
-            ]
-            comp_filter = (
-                f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
-                f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+        except Exception as e_fin:
+            print(f"Post-Pedalboard finishing fallback: {e_fin}")
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", "voice_pb.wav",
+                    "-af", f"pan=stereo|c0=c0|c1=c0,{loudnorm_filter}",
+                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                ],
+                check=True
             )
-
-            if match_eq:
-                chain.append(match_eq)
-            if VOICE_ROOM > 0:
-                chain.append(
-                    f"aecho=0.9:0.9:40|85:{VOICE_ROOM:.3f}|{VOICE_ROOM / 2:.3f}"
-                )
-            chain += [
-                comp_filter,
-                deesser_filter,
-                "pan=stereo|c0=c0|c1=c0",
-                loudnorm_filter,
-            ]
-            try:
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", raw_input,
-                        "-af", ",".join(chain),
-                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                    ],
-                    check=True
-                )
-            except Exception as e:
-                print(f"Mastering fallback: {e}")
-                subprocess.run(
-                    [
-                        "ffmpeg", "-y", "-i", raw_input,
-                        "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0",
-                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                    ],
-                    check=True
-                )
     else:
-        raise RuntimeError("No usable voiceover was generated.")
+        # Pure FFmpeg fallback chain driven from MASTER_EQ_PROFILES
+        chain = [
+            f"aformat=sample_rates={master_sr}:channel_layouts=mono",
+            f"highpass=f={m_cfg['hp']:.0f}",
+            f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}",
+            f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}",
+            f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}",
+            f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}",
+        ]
+        comp_filter = (
+            f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
+            f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+        )
+
+        if VOICE_ROOM > 0:
+            chain.append(
+                f"aecho=0.9:0.9:40|85:{VOICE_ROOM:.3f}|{VOICE_ROOM / 2:.3f}"
+            )
+        chain += [
+            comp_filter,
+            deesser_filter,
+            "pan=stereo|c0=c0|c1=c0",
+            loudnorm_filter,
+        ]
+        try:
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", raw_input,
+                    "-af", ",".join(chain),
+                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                ],
+                check=True
+            )
+        except Exception as e:
+            print(f"Mastering fallback: {e}")
+            subprocess.run(
+                [
+                    "ffmpeg", "-y", "-i", raw_input,
+                    "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0",
+                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                ],
+                check=True
+            )
 
     voice_out_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
     if len(sentence_start_times) != len(phrases):
@@ -3221,12 +1958,10 @@ def fetch_relaxing_piano(target_duration):
             return filename
 
     excluded = {
-        "asmr.mp3", "voice.mp3", "voice_raw.mp3", "voice_edge.mp3",
-        "seed_ref.mp3", "cloud_piano.mp3", "synth_piano.mp3",
+        "asmr.mp3", "voice.mp3", "voice_raw.mp3",
+        "cloud_piano.mp3", "synth_piano.mp3",
         "ref.mp3", "ref.wav",
-    } | {os.path.basename(c).lower() for c in discover_reference_candidates(include_legacy=True)}
-    if VOICE_REFERENCE_FILE:
-        excluded.add(os.path.basename(VOICE_REFERENCE_FILE).lower())
+    }
 
     music_exts = (".mp3", ".wav", ".m4a", ".flac", ".ogg")
     music_folder_tracks = []
@@ -3592,7 +2327,7 @@ def render_ffmpeg(
     asmr_idx = n_clips + 1
     voice_idx = n_clips + 2
     voice_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
-    mix_sr = 48000 if (VOICE_ENGINE == "kokoro" and USE_LAVASR) else 44100
+    mix_sr = 48000 if USE_LAVASR else 44100
 
     # Studio Audio Mix matching Kokoro-LavaSR Studio Pro:
     # Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -28 dB music bed + sidechain ducking
@@ -3772,22 +2507,13 @@ def main():
     print("=" * 65)
     print(f"Title: {title} | Niche: {niche} | Style: {CAPTION_STYLE}")
     print(
-        f"Voice engine: {VOICE_ENGINE} | model: {VOICE_MODEL} | use_default_voice: {USE_DEFAULT_VOICE} | "
-        f"selection: {VOICE_SELECTION_MODE} | pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
+        f"Engine: Kokoro-82M + LavaSR ({USE_LAVASR}) | Blend: {KOKORO_BLEND} | Speed: {KOKORO_SPEED}x | "
+        f"Pitch: {VOICE_PITCH_SEMITONES:+.1f}st | Tempo: {VOICE_TEMPO:.2f}x | "
+        f"Pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
     )
-    if VOICE_ENGINE == "kokoro":
-        print(
-            f"Kokoro: blend={KOKORO_BLEND} | speed={KOKORO_SPEED}x | pitch={VOICE_PITCH_SEMITONES:+.1f}st | "
-            f"tempo={VOICE_TEMPO:.2f}x | lavasr={USE_LAVASR} (keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF}Hz)"
-        )
-    else:
-        print(
-            f"Speed: {VOICE_SPEED} | Temp: {VOICE_TEMPERATURE} | "
-            f"Exaggeration: {VOICE_EXAGGERATION} | CFG: {VOICE_CFG_WEIGHT}"
-        )
 
     print("\nSTEP 1: Generating voiceover...")
-    sentence_start_times, sentence_end_times, spoken_phrases = generate_chatterbox_voiceover(
+    sentence_start_times, sentence_end_times, spoken_phrases = generate_voiceover(
         overlay_text
     )
     voice_out = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
