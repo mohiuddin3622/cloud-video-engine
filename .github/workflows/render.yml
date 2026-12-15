@@ -203,7 +203,7 @@ jobs:
           # PACING, MOTION & -28 DB DUCKED MUSIC MIX (Kokoro Studio PDF Settings)
           VO_START_DELAY: "0.40"
           STANZA_PAUSE_SEC: "0.25"
-          FINAL_PAUSE_SEC: "0.35"
+          FINAL_PAUSE_SEC: "0.65"
           EXTRA_TAIL_SECONDS: "1.20"
           AUDIO_FADE_DURATION: "1.50"
           BG_ANIMATION: "1"
