@@ -2004,7 +2004,10 @@ def apply_rubberband_pitch_tempo_samples(wav_np, sr, pitch_st=0.0, tempo=1.0):
             out = out.mean(axis=1)
         return np.asarray(out, dtype=np.float32)
     except Exception as e:
-        print(f"Rubberband pitch/tempo fallback ({e}); adjusting tempo cleanly.")
+        err_detail = ""
+        if hasattr(e, "stderr") and e.stderr:
+            err_detail = f" | {e.stderr.decode(errors='ignore').strip()[:200]}"
+        print(f"Rubberband pitch/tempo fallback ({e}{err_detail}); adjusting tempo cleanly.")
         return adjust_speed(wav_np, sr, clamped_tempo)
 
 
@@ -2078,17 +2081,28 @@ def _get_lavasr_enhancer():
         model = LavaEnhance2("YatharthS/LavaSR", dev)
 
         def _run_torch(wav_np, sr_in):
-            sf.write("_lava_torch_in.wav", np.asarray(wav_np, dtype=np.float32), int(sr_in))
+            arr = np.asarray(wav_np, dtype=np.float32).ravel()
             if LAVASR_KEEP_24K and not LAVASR_DENOISE:
-                wav_in, _ = model.load_audio("_lava_torch_in.wav", input_sr=int(sr_in), cutoff=LAVASR_CUTOFF)
+                # LavaEnhance2.load_audio always forces 16 kHz internally; bypass it so 24 kHz resamples cleanly 24k -> 48k.
+                wav_t = torch.from_numpy(arr).to(model.device).unsqueeze(0)
                 model.bwe_model.lr_refiner = TorchLRMerge(
-                    device=model.device, cutoff=LAVASR_CUTOFF, transition_bins=LAVASR_TRANSITION_BINS
+                    sample_rate=48000,
+                    cutoff=LAVASR_CUTOFF,
+                    transition_bins=LAVASR_TRANSITION_BINS,
+                    device=model.device,
                 )
-                wav_48k = torchaudio.functional.resample(wav_in, int(sr_in), 48000)
+                wav_48k = wav_t if int(sr_in) == 48000 else torchaudio.functional.resample(wav_t, int(sr_in), 48000)
                 out = model.bwe_model.infer(wav_48k).reshape(-1)
             else:
+                sf.write("_lava_torch_in.wav", arr, int(sr_in))
                 wav_in, _ = model.load_audio("_lava_torch_in.wav", input_sr=16000, cutoff=LAVASR_CUTOFF)
-                out = model.enhance(wav_in, denoise=LAVASR_DENOISE, batch=(len(wav_np) / float(sr_in) > 8.0))
+                model.bwe_model.lr_refiner = TorchLRMerge(
+                    sample_rate=48000,
+                    cutoff=LAVASR_CUTOFF,
+                    transition_bins=LAVASR_TRANSITION_BINS,
+                    device=model.device,
+                )
+                out = model.enhance(wav_in, denoise=LAVASR_DENOISE, batch=(len(arr) / float(sr_in) > 8.0))
             return out.detach().cpu().numpy().squeeze().astype(np.float32), 48000
 
         print(f"Loaded PyTorch LavaSR ('YatharthS/LavaSR', keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF} Hz).")
