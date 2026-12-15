@@ -128,8 +128,8 @@ KOKORO_BLEND = (
     or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_adam:0.45").strip()
 )
 KOKORO_LANG = os.environ.get("KOKORO_LANG", "en-us").strip()
-KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.30)))
-KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.25)))
+KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.15)))
+KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.50)))
 KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _env_float("KOKORO_CLAUSE_PAUSE", 0.10)))
 KOKORO_TRIM = os.environ.get("KOKORO_TRIM", "1").strip() != "0"
 
