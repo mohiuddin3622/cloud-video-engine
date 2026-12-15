@@ -5,22 +5,10 @@ on:
     types: [render_video]
   workflow_dispatch:
     inputs:
-      voice_engine:
-        description: "Voice engine (kokoro = af_nicole+am_onyx + LavaSR 48kHz, chatterbox = voice_ref clone, edge_andrew / edge_ryan)"
-        type: choice
-        options:
-          - "kokoro"
-          - "chatterbox"
-          - "edge_andrew"
-          - "edge_ryan"
-        default: "kokoro"
-      use_default_voice:
-        description: "Chatterbox mode (0 = clone voice_ref, 1 = Chatterbox built-in voice)"
-        type: choice
-        options:
-          - "0"
-          - "1"
-        default: "0"
+      kokoro_blend:
+        description: "Kokoro-82M voice blend weights (e.g. af_nicole:0.65,am_onyx:0.45)"
+        type: string
+        default: "af_nicole:0.65,am_adam:0.45"
       pedalboard_preset:
         description: "Spotify Pedalboard vocal mastering (intimate_2am = warm close-mic 2 AM confession per pitch)"
         type: choice
@@ -33,18 +21,6 @@ on:
           - "whisper_intimate"
           - "warm_broadcast"
         default: "intimate_2am"
-      voice_selection:
-        description: "Multi-voice selection when multiple valid refs exist (rotate = next per video)"
-        type: choice
-        options:
-          - "rotate"
-          - "random"
-          - "first"
-        default: "rotate"
-      voice_reference_file:
-        description: "Optional specific voice file (e.g. voices/calm_man.wav); blank = auto-select"
-        type: string
-        default: ""
       caption_style:
         description: "Visual/caption preset (whisprs = centered active handwritten lines + warm film look)"
         type: choice
@@ -66,15 +42,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
-    # Shared across Step 11 (reference check) and Step 12 (render).
-    # Automated Google Sheets runs default to Kokoro-82M blend + LavaSR 48kHz + Intimate 2 AM rack.
+    # Shared across steps. Automated runs use Kokoro-82M blend + LavaSR 48 kHz + Intimate 2 AM rack.
     env:
-      VOICE_ENGINE: ${{ inputs.voice_engine || 'kokoro' }}
-      USE_DEFAULT_VOICE: ${{ inputs.use_default_voice || '0' }}
       PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'intimate_2am' }}
-      VOICE_SELECTION_MODE: ${{ inputs.voice_selection || 'rotate' }}
-      # Optional explicit path (e.g. "voices/neelam.wav"); leave blank for automatic pool selection
-      VOICE_REFERENCE_FILE: ${{ inputs.voice_reference_file || '' }}
       CAPTION_STYLE: ${{ inputs.caption_style || 'whisprs' }}
       GITHUB_RUN_NUMBER: ${{ github.run_number }}
       GITHUB_RUN_ID: ${{ github.run_id }}
@@ -121,30 +91,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip setuptools wheel
 
-      - name: Install CPU PyTorch 2.6.0
+      - name: Install CPU PyTorch 2.6.0 (for LavaSR)
         run: |
           python -m pip install \
             torch==2.6.0 \
             torchaudio==2.6.0 \
             --index-url https://download.pytorch.org/whl/cpu
-
-      - name: Install Chatterbox TTS Standard
-        run: |
-          python -m pip install --no-deps chatterbox-tts==0.1.7
-          python -m pip install \
-            "numpy>=2.0.2,<2.3" \
-            "librosa==0.11.0" \
-            soundfile \
-            s3tokenizer \
-            "transformers==5.2.0" \
-            "diffusers==0.29.0" \
-            "conformer==0.3.2" \
-            "safetensors==0.5.3" \
-            spacy-pkuseg \
-            "pykakasi==2.3.0" \
-            pyloudnorm \
-            omegaconf \
-            "resemble-perth @ git+https://github.com/resemble-ai/Perth.git@master"
 
       - name: Install Kokoro-82M, LavaSR, and Audio Mastering Dependencies
         run: |
@@ -154,14 +106,15 @@ jobs:
             onnxruntime \
             espeakng-loader \
             phonemizer \
+            "librosa==0.11.0" \
+            soundfile \
             scipy \
             pyyaml \
             einops \
             "encodec==0.1.1" \
-            "huggingface-hub<2.0,>=1.3.0" \
+            "huggingface-hub<2.0,>=0.23.0" \
             requests \
             cloudinary \
-            edge-tts \
             pedalboard \
             google-auth
           python -m pip install --no-deps "git+https://github.com/ysharma3501/LavaSR.git"
@@ -209,26 +162,6 @@ jobs:
           )
           PY
 
-      - name: Verify Uploaded Voice Reference
-        run: |
-          if [ "$VOICE_ENGINE" != "chatterbox" ] || [ "$USE_DEFAULT_VOICE" = "1" ]; then
-            echo "Skipping voice reference check (VOICE_ENGINE=$VOICE_ENGINE, USE_DEFAULT_VOICE=$USE_DEFAULT_VOICE)."
-            exit 0
-          fi
-
-          python - <<'PY'
-          import sys
-          from render_cloud import find_reference_file, list_valid_reference_files
-          pool = list_valid_reference_files()
-          ref = find_reference_file()
-          if not ref:
-              print("ERROR: No valid voice reference file found!")
-              print("Upload clean >=5.5s solo voice clips into voices/ (or voice_ref.wav in repo root), or run with use_default_voice=1.")
-              sys.exit(1)
-          print(f"Valid voice pool ({len(pool)}): {pool}")
-          print(f"Selected voice reference for this run: {ref}")
-          PY
-
       - name: Run Video Render and Upload
         env:
           # UPLOAD, DRIVE SCENES & API KEYS
@@ -250,10 +183,10 @@ jobs:
           HF_HOME: ~/.cache/huggingface
           HF_HUB_DISABLE_TELEMETRY: "1"
 
-          # KOKORO-82M + LAVASR-ONNX + INTIMATE 2 AM STUDIO CONFIGURATION
-          KOKORO_BLEND: "af_nicole:0.65,am_onyx:0.45"
+          # KOKORO-82M + LAVASR + INTIMATE 2 AM STUDIO CONFIGURATION
+          KOKORO_BLEND: ${{ inputs.kokoro_blend || 'af_nicole:0.65,am_onyx:0.45' }}
           KOKORO_LANG: "en-us"
-          KOKORO_SPEED: "1.10"
+          KOKORO_SPEED: "1.30"
           KOKORO_SENTENCE_PAUSE: "0.25"
           KOKORO_CLAUSE_PAUSE: "0.10"
           KOKORO_TRIM: "1"
@@ -267,18 +200,7 @@ jobs:
           VOICE_PITCH_SEMITONES: "-1.0"
           VOICE_TEMPO: "1.05"
 
-          # CHATTERBOX FALLBACK KNOBS (only used if inputs.voice_engine == 'chatterbox')
-          VOICE_MODEL: "standard"
-          VOICE_TEMPERATURE: ""
-          VOICE_EXAGGERATION: ""
-          VOICE_CFG_WEIGHT: ""
-          VOICE_CANDIDATES: "5"
-          VOICE_SEED: "1234"
-          VOICE_REPORT: "1"
-          ALLOW_VOICE_FALLBACK: "0"
-
           # PACING, MOTION & -28 DB DUCKED MUSIC MIX (Kokoro Studio PDF Settings)
-          VOICE_SPEED: "0.96"
           VO_START_DELAY: "0.40"
           STANZA_PAUSE_SEC: "0.25"
           FINAL_PAUSE_SEC: "0.35"
@@ -287,8 +209,6 @@ jobs:
           BG_ANIMATION: "1"
           BG_MOTION_ZOOM: "0.030"
           VOICE_ROOM: "0.0"
-          SPECTRAL_MATCH_STRENGTH: "0.35"
-          PITCH_MATCH_STRENGTH: "0.45"
           MUSIC_TRACK: "01_forest_mist_whispers.mp3"
           MUSIC_GAIN_DB: "-28.0"
           MUSIC_DUCKING: "1"
