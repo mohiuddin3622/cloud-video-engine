@@ -131,7 +131,7 @@ jobs:
         run: |
           python -m pip install --no-deps chatterbox-tts==0.1.7
           python -m pip install \
-            "numpy==1.26.4" \
+            "numpy>=2.0.2,<2.3" \
             "librosa==0.11.0" \
             soundfile \
             s3tokenizer \
@@ -148,7 +148,7 @@ jobs:
       - name: Install Kokoro-82M, LavaSR, and Audio Mastering Dependencies
         run: |
           python -m pip install \
-            "numpy==1.26.4" \
+            "numpy>=2.0.2,<2.3" \
             "kokoro-onnx==0.6.1" \
             onnxruntime \
             espeakng-loader \
@@ -156,8 +156,8 @@ jobs:
             scipy \
             pyyaml \
             einops \
-            encodec \
-            huggingface-hub \
+            "encodec==0.1.1" \
+            "huggingface-hub<2.0,>=1.3.0" \
             requests \
             cloudinary \
             edge-tts \
@@ -196,7 +196,7 @@ jobs:
       - name: Verify Kokoro, LavaSR, and Spotify Pedalboard Installation
         run: |
           python - <<'PY'
-          import torch, torchaudio, numpy, scipy, yaml, soundfile, cloudinary, requests, pedalboard, onnxruntime
+          import torch, torchaudio, numpy, scipy, librosa, yaml, soundfile, cloudinary, requests, pedalboard, onnxruntime
           from kokoro_onnx import Kokoro
           from LavaSR.model import LavaEnhance2
           print(
