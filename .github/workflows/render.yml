@@ -252,7 +252,7 @@ jobs:
           # KOKORO-82M + LAVASR-ONNX + INTIMATE 2 AM STUDIO CONFIGURATION
           KOKORO_BLEND: "af_nicole:0.65,am_onyx:0.45"
           KOKORO_LANG: "en-us"
-          KOKORO_SPEED: "1.30"
+          KOKORO_SPEED: "1.10"
           KOKORO_SENTENCE_PAUSE: "0.25"
           KOKORO_CLAUSE_PAUSE: "0.10"
           KOKORO_TRIM: "1"
