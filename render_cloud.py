@@ -773,24 +773,24 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
 
 
 MASTER_EQ_PROFILES = {
-    # Intimate 2 AM Studio Rack (Kokoro + LavaSR tuned: 76 Hz HP, +2.4@150, -2.6@320, -2.4@2900, -3.2@6200, -20.5/2:1/+1.6, deess=0.42, -16 LUFS)
+    # Intimate 2 AM Studio Rack (Kokoro + LavaSR tuned: 76 Hz HP, +2.4@150, -2.6@320, -2.4@2900, -3.2@6200, -20.5/2:1/+1.6, LR4 de-ess + f=0.35, -16 LUFS)
     "intimate_2am": dict(
         hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
         pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
         thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
-        deess="deesser=i=0.42:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
+        deess="deesser=i=0.40:m=0.45:f=0.35:s=o", lufs=-16.0, lra=6.0,
     ),
     "intimate_2am_mid": dict(
         hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
         pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
         thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
-        deess="deesser=i=0.42:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
+        deess="deesser=i=0.40:m=0.45:f=0.35:s=o", lufs=-16.0, lra=6.0,
     ),
     "intimate_2am_baritone": dict(
         hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
         pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
         thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
-        deess="deesser=i=0.42:m=0.38:f=0.50:s=o", lufs=-16.0, lra=6.0,
+        deess="deesser=i=0.40:m=0.45:f=0.35:s=o", lufs=-16.0, lra=6.0,
     ),
     # Female / bright storytelling (F0 >= 162 Hz): airy clarity + tight sub-rumble cut
     "natural_story": dict(
@@ -1352,19 +1352,32 @@ def generate_voiceover(text):
         except Exception as e_pre:
             print(f"Pedalboard pre-stage skipped: {e_pre}")
 
+    def _build_stage3_graph(pre_filters=None):
+        """Builds 4.3 kHz LR4 split-band vocal de-esser -> dual-mono stereo -> EBU R128 loudnorm graph."""
+        src = "[0:a]"
+        prefix = f"{src}{','.join(pre_filters)}[pre];" if pre_filters else ""
+        split_in = "[pre]" if pre_filters else src
+        return (
+            f"{prefix}"
+            f"{split_in}asplit=2[de_lo][de_hi];"
+            f"[de_lo]lowpass=f=4300:poles=2,lowpass=f=4300:poles=2[de_lo_b];"
+            f"[de_hi]highpass=f=4300:poles=2,highpass=f=4300:poles=2,"
+            f"equalizer=f=5800:t=q:w=1.4:g=-2.4,"
+            f"acompressor=threshold=0.008:ratio=7.5:attack=1.0:release=45:knee=5[de_hi_b];"
+            f"[de_lo_b][de_hi_b]amix=inputs=2:normalize=0,"
+            f"{deesser_filter},"
+            f"pan=stereo|c0=c0|c1=c0,"
+            f"{loudnorm_filter}[vout]"
+        )
+
     if pb_done:
-        # Stage 3: FFmpeg sibilance control -> dual-mono stereo -> EBU R128 loudness (stereo BEFORE loudnorm so mono-to-stereo doesn't add ~+3 dB)
-        finish_chain = [
-            deesser_filter,
-            "pan=stereo|c0=c0|c1=c0",
-            loudnorm_filter,
-        ]
+        # Stage 3: Split-band 4.3 kHz LR4 de-essing + dual-mono stereo -> EBU R128 loudness (stereo BEFORE loudnorm)
         try:
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", "voice_pb.wav",
-                    "-af", ",".join(finish_chain),
-                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                    "-filter_complex", _build_stage3_graph(),
+                    "-map", "[vout]", "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
             )
@@ -1373,7 +1386,7 @@ def generate_voiceover(text):
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", "voice_pb.wav",
-                    "-af", f"pan=stereo|c0=c0|c1=c0,{loudnorm_filter}",
+                    "-af", f"{deesser_filter},pan=stereo|c0=c0|c1=c0,{loudnorm_filter}",
                     "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
@@ -1397,18 +1410,13 @@ def generate_voiceover(text):
             chain.append(
                 f"aecho=0.9:0.9:40|85:{VOICE_ROOM:.3f}|{VOICE_ROOM / 2:.3f}"
             )
-        chain += [
-            comp_filter,
-            deesser_filter,
-            "pan=stereo|c0=c0|c1=c0",
-            loudnorm_filter,
-        ]
+        chain.append(comp_filter)
         try:
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", raw_input,
-                    "-af", ",".join(chain),
-                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                    "-filter_complex", _build_stage3_graph(chain),
+                    "-map", "[vout]", "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
             )
