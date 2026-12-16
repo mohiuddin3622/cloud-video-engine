@@ -122,32 +122,92 @@ def _env_int(name, default):
 # 4. VOICE GENERATION (KOKORO-82M + LAVASR 48 KHZ + SPOTIFY PEDALBOARD)
 # ============================================================================
 
-# Kokoro-82M + LavaSR Studio sound configuration
+_lavasr_payload = payload.get("lavasr") if isinstance(payload.get("lavasr"), dict) else {}
+_master_payload = payload.get("mastering") if isinstance(payload.get("mastering"), dict) else {}
+
+
+def _cfg_bool(d, key, env_name, default):
+    if key in d and d[key] is not None and d[key] != "":
+        val = d[key]
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in ("1", "true", "yes", "on")
+    env_val = os.environ.get(env_name, "").strip()
+    if env_val != "":
+        return env_val.lower() in ("1", "true", "yes", "on")
+    return default
+
+
+def _cfg_float(d, key, env_name, default):
+    if key in d and d[key] not in (None, ""):
+        try:
+            return float(d[key])
+        except Exception:
+            pass
+    return _env_float(env_name, default)
+
+
+def _cfg_int(d, key, env_name, default):
+    if key in d and d[key] not in (None, ""):
+        try:
+            return int(d[key])
+        except Exception:
+            pass
+    return _env_int(env_name, default)
+
+
+def _coerce_blend_spec(raw_blend):
+    if isinstance(raw_blend, list):
+        parts = []
+        for item in raw_blend:
+            if isinstance(item, dict):
+                v = str(item.get("voice") or "").strip()
+                w = item.get("weight", 1.0)
+                if v:
+                    parts.append(f"{v}:{w}")
+            elif str(item).strip():
+                parts.append(str(item).strip())
+        return ",".join(parts)
+    if isinstance(raw_blend, dict):
+        return ",".join(f"{k}:{v}" for k, v in raw_blend.items() if str(k).strip())
+    return str(raw_blend or "").strip()
+
+
+# Kokoro-82M + LavaSR Nicole-Adam Midnight Studio configuration
 KOKORO_BLEND = (
-    str(payload.get("kokoro_blend") or "").strip()
+    _coerce_blend_spec(payload.get("kokoro_blend"))
     or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_adam:0.45").strip()
 )
-KOKORO_LANG = os.environ.get("KOKORO_LANG", "en-us").strip()
-KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.15)))
-KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.65)))
-KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _env_float("KOKORO_CLAUSE_PAUSE", 0.15)))
-KOKORO_TRIM = os.environ.get("KOKORO_TRIM", "1").strip() != "0"
+KOKORO_LANG = str(payload.get("lang") or os.environ.get("KOKORO_LANG", "en-us")).strip()
+KOKORO_SPEED = min(2.0, max(0.5, _cfg_float(payload, "speed", "KOKORO_SPEED", 1.3)))
+KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _cfg_float(payload, "sentence_pause", "KOKORO_SENTENCE_PAUSE", 0.65)))
+KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _cfg_float(payload, "clause_pause", "KOKORO_CLAUSE_PAUSE", 0.15)))
+KOKORO_TRIM = _cfg_bool(payload, "trim", "KOKORO_TRIM", True)
 
-USE_LAVASR = os.environ.get("USE_LAVASR", "1").strip() != "0"
-LAVASR_KEEP_24K = os.environ.get("LAVASR_KEEP_24K", "1").strip() != "0"
-LAVASR_DENOISE = os.environ.get("LAVASR_DENOISE", "0").strip() == "1"
-LAVASR_CUTOFF = _env_int("LAVASR_CUTOFF", 4000)
-LAVASR_TRANSITION_BINS = max(16, min(1024, _env_int("LAVASR_TRANSITION_BINS", 256)))
+USE_LAVASR = _cfg_bool(_lavasr_payload, "enabled", "USE_LAVASR", True)
+LAVASR_KEEP_24K = _cfg_bool(_lavasr_payload, "keep_24k", "LAVASR_KEEP_24K", False)
+LAVASR_DENOISE = _cfg_bool(_lavasr_payload, "denoise", "LAVASR_DENOISE", False)
+LAVASR_CUTOFF = _cfg_int(_lavasr_payload, "cutoff_hz", "LAVASR_CUTOFF", 4000)
+LAVASR_TRANSITION_BINS = max(16, min(1024, _cfg_int(_lavasr_payload, "transition_bins", "LAVASR_TRANSITION_BINS", 256)))
 LAVASR_INTRA_THREADS = max(1, min(16, _env_int("LAVASR_INTRA_THREADS", 4)))
 LAVASR_INTER_THREADS = max(1, min(8, _env_int("LAVASR_INTER_THREADS", 1)))
 
-VOICE_PITCH_SEMITONES = _env_float("VOICE_PITCH_SEMITONES", -1.0)
-VOICE_TEMPO = min(2.0, max(0.5, _env_float("VOICE_TEMPO", 1.00)))
+VOICE_PITCH_SEMITONES = _cfg_float(_master_payload, "pitch_semitones", "VOICE_PITCH_SEMITONES", -1.0)
+VOICE_TEMPO = min(2.0, max(0.5, _cfg_float(_master_payload, "tempo", "VOICE_TEMPO", 1.05)))
 
-# Spotify Pedalboard vocal mastering controls
-USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
-# Options: "intimate_2am" (default), "calm_whisper", "natural_story", "warm_baritone", "warm_calm", "whisper_intimate", "warm_broadcast"
-PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "intimate_2am").strip().lower()
+# Spotify Pedalboard vocal mastering & pre-edit controls ("nicole_adam_midnight" default)
+USE_PEDALBOARD = _cfg_bool(_master_payload, "enable_mastering", "USE_PEDALBOARD", True)
+PEDALBOARD_PRESET = (
+    str(_master_payload.get("preset") or os.environ.get("PEDALBOARD_PRESET", "nicole_adam_midnight"))
+    .strip()
+    .lower()
+)
+VOICE_TRIM_START_SEC = max(0.0, _cfg_float(_master_payload, "trim_start_sec", "VOICE_TRIM_START_SEC", 0.0))
+VOICE_TRIM_END_SEC = max(0.0, _cfg_float(_master_payload, "trim_end_sec", "VOICE_TRIM_END_SEC", 0.0))
+VOICE_STRIP_SILENCE = _cfg_bool(_master_payload, "strip_silence", "VOICE_STRIP_SILENCE", False)
+VOICE_SILENCE_DB = _cfg_float(_master_payload, "silence_db", "VOICE_SILENCE_DB", -42.0)
+VOICE_FADE_IN_MS = max(0.0, _cfg_float(_master_payload, "fade_in_ms", "VOICE_FADE_IN_MS", 0.0))
+VOICE_FADE_OUT_MS = max(0.0, _cfg_float(_master_payload, "fade_out_ms", "VOICE_FADE_OUT_MS", 0.0))
 
 
 # ============================================================================
@@ -156,20 +216,20 @@ PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "intimate_2am").strip().
 
 STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.70)
 FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.90)
-VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
+VOICE_ROOM = max(0.0, min(0.6, _cfg_float(_master_payload, "room_wet", "VOICE_ROOM", 0.0)))
+VOICE_ROOM_SIZE = max(0.0, min(1.0, _cfg_float(_master_payload, "room_size", "VOICE_ROOM_SIZE", 0.15)))
 
-# Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -28 dB ducked music bed)
-VO_START_DELAY = _env_float("VO_START_DELAY", 0.40)
-EXTRA_TAIL_SECONDS = _env_float("EXTRA_TAIL_SECONDS", 1.20)
+# Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -24 dB ducked music bed)
+VO_START_DELAY = max(0.0, _cfg_float(_master_payload, "pre_roll_sec", "VO_START_DELAY", 0.40))
+EXTRA_TAIL_SECONDS = max(0.0, _cfg_float(_master_payload, "tail_pad_sec", "EXTRA_TAIL_SECONDS", 1.20))
 AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 1.50)
 VIDEO_FADE_DURATION = _env_float("VIDEO_FADE_DURATION", 0.35)
 MUSIC_TRACK = (
-    str(payload.get("music_track") or "").strip()
+    str(payload.get("music_track") or _master_payload.get("music_id") or "").strip()
     or os.environ.get("MUSIC_TRACK", "01_forest_mist_whispers.mp3").strip()
 )
-MUSIC_GAIN_DB = _env_float("MUSIC_GAIN_DB", -28.0)
-MUSIC_DUCKING = os.environ.get("MUSIC_DUCKING", "1").strip() != "0"
-PIANO_VOLUME = max(0.0, min(0.5, _env_float("PIANO_VOLUME", 0.28)))
+MUSIC_GAIN_DB = _cfg_float(_master_payload, "music_gain_db", "MUSIC_GAIN_DB", -24.0)
+MUSIC_DUCKING = _cfg_bool(_master_payload, "music_ducking", "MUSIC_DUCKING", True)
 ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.0)))
 
 # Typography, Background Animation & Visual Grade: "whisprs" (default), "editorial_italic", or "legacy_stacked"
@@ -773,76 +833,67 @@ def apply_edge_fade(samples, sr=24000, fade_ms=25):
 
 
 MASTER_EQ_PROFILES = {
-    # Intimate 2 AM Studio Rack (Kokoro + LavaSR tuned: 76 Hz HP, +2.4@150, -2.6@320, -2.4@2900, -3.2@6200, -20.5/2:1/+1.6, LR4 de-ess + f=0.35, -16 LUFS)
-    "intimate_2am": dict(
+    # Nicole + Adam Midnight Studio Rack: 76 Hz HP, +2.4@150, -2.6@320, -2.4@2900, -3.2@6200, -20.5/2:1/+1.6, de-ess 0.42, -16 LUFS
+    "nicole_adam_midnight": dict(
         hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
         pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
         thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
-        deess="deesser=i=0.40:m=0.45:f=0.35:s=o", lufs=-16.0, lra=6.0,
+        deess_i=0.42, room_wet=0.0, room_size=0.15, limiter_db=-1.5, lufs=-16.0, lra=6.0,
     ),
-    "intimate_2am_mid": dict(
-        hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
-        pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
-        thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
-        deess="deesser=i=0.40:m=0.45:f=0.35:s=o", lufs=-16.0, lra=6.0,
-    ),
-    "intimate_2am_baritone": dict(
-        hp=76.0, ls_f=150.0, ls_g=2.4, mid_f=320.0, mid_g=-2.6, mid_q=1.1,
-        pres_f=2900.0, pres_g=-2.4, pres_q=0.9, hs_f=6200.0, hs_g=-3.2,
-        thr=-20.5, ratio=2.0, att=12.0, rel=200.0, gain=1.6, comp_thr=0.095, makeup=1.20,
-        deess="deesser=i=0.40:m=0.45:f=0.35:s=o", lufs=-16.0, lra=6.0,
-    ),
-    # Female / bright storytelling (F0 >= 162 Hz): airy clarity + tight sub-rumble cut
-    "natural_story": dict(
-        hp=68.0, ls_f=160.0, ls_g=1.2, mid_f=300.0, mid_g=-1.1, mid_q=1.0,
-        pres_f=2900.0, pres_g=-0.6, pres_q=0.9, hs_f=8200.0, hs_g=-1.0,
-        thr=-21.5, ratio=2.0, att=18.0, rel=220.0, gain=1.6, comp_thr=0.09, makeup=1.19,
-        deess="deesser=i=0.14:m=0.32:f=0.50:s=o", lufs=-15.4, lra=7.0,
-    ),
-    # Mid male / warm neutral narrator (128-162 Hz F0): full warmth + gentle top smoothing
-    "natural_mid": dict(
-        hp=55.0, ls_f=155.0, ls_g=0.8, mid_f=300.0, mid_g=-0.9, mid_q=1.0,
-        pres_f=2800.0, pres_g=-0.3, pres_q=0.9, hs_f=8000.0, hs_g=-0.9,
-        thr=-21.0, ratio=1.8, att=22.0, rel=220.0, gain=1.5, comp_thr=0.09, makeup=1.18,
-        deess="deesser=i=0.13:m=0.32:f=0.50:s=o", lufs=-15.5, lra=7.5,
-    ),
-    # Deep baritone (<128 Hz F0): preserves 60-95 Hz chest resonance + smooths S3Gen fizz
-    "warm_baritone": dict(
-        hp=48.0, ls_f=145.0, ls_g=1.2, mid_f=290.0, mid_g=-0.9, mid_q=1.0,
-        pres_f=2800.0, pres_g=-1.0, pres_q=0.9, hs_f=7500.0, hs_g=-1.6,
-        thr=-21.0, ratio=1.8, att=22.0, rel=240.0, gain=1.5, comp_thr=0.09, makeup=1.18,
-        deess="deesser=i=0.14:m=0.35:f=0.50:s=o", lufs=-15.5, lra=7.5,
-    ),
-    "calm_whisper": dict(
-        hp=50.0, ls_f=155.0, ls_g=2.2, mid_f=280.0, mid_g=-1.8, mid_q=1.1,
-        pres_f=2800.0, pres_g=1.1, pres_q=1.0, hs_f=9500.0, hs_g=0.6,
-        thr=-23.0, ratio=2.6, att=14.0, rel=200.0, gain=3.0, comp_thr=0.08, makeup=1.25,
-        deess="deesser=i=0.26:m=0.40:f=0.50:s=o", lufs=-14.0, lra=6.0,
-    ),
-    "warm_calm": dict(
-        hp=65.0, ls_f=155.0, ls_g=2.2, mid_f=280.0, mid_g=-1.8, mid_q=1.1,
-        pres_f=2800.0, pres_g=1.0, pres_q=1.0, hs_f=9000.0, hs_g=-0.5,
-        thr=-22.0, ratio=2.2, att=18.0, rel=220.0, gain=2.0, comp_thr=0.08, makeup=1.22,
-        deess="deesser=i=0.22:m=0.38:f=0.50:s=o", lufs=-14.5, lra=6.5,
-    ),
-    "whisper_intimate": dict(
-        hp=75.0, ls_f=160.0, ls_g=1.6, mid_f=280.0, mid_g=-2.0, mid_q=1.1,
-        pres_f=3000.0, pres_g=1.4, pres_q=1.1, hs_f=9500.0, hs_g=1.5,
-        thr=-24.0, ratio=3.0, att=10.0, rel=160.0, gain=3.5, comp_thr=0.07, makeup=1.28,
-        deess="deesser=i=0.26:m=0.40:f=0.50:s=o", lufs=-14.0, lra=6.0,
-    ),
-    "warm_broadcast": dict(
-        hp=75.0, ls_f=165.0, ls_g=2.0, mid_f=280.0, mid_g=-2.2, mid_q=1.2,
-        pres_f=3100.0, pres_g=1.8, pres_q=1.0, hs_f=9500.0, hs_g=1.2,
-        thr=-20.0, ratio=2.8, att=12.0, rel=160.0, gain=2.5, comp_thr=0.09, makeup=1.24,
-        deess="deesser=i=0.24:m=0.38:f=0.50:s=o", lufs=-14.0, lra=6.0,
+    "none": dict(
+        hp=20.0, ls_f=140.0, ls_g=0.0, mid_f=300.0, mid_g=0.0, mid_q=1.0,
+        pres_f=2800.0, pres_g=0.0, pres_q=0.9, hs_f=8000.0, hs_g=0.0,
+        thr=-20.0, ratio=1.0, att=15.0, rel=200.0, gain=0.0, comp_thr=0.1, makeup=1.0,
+        deess_i=0.0, room_wet=0.0, room_size=0.15, limiter_db=-1.0, lufs=0.0, lra=7.0,
     ),
 }
 
 
-def apply_pedalboard_mastering(in_wav, out_wav, preset="intimate_2am", room_amount=0.0):
+def build_effective_master_cfg(preset="nicole_adam_midnight"):
+    """Builds the mastering profile dict with optional payload['mastering'] overrides."""
+    cfg = dict(MASTER_EQ_PROFILES.get((preset or "nicole_adam_midnight").strip().lower(), MASTER_EQ_PROFILES["nicole_adam_midnight"]))
+    if _master_payload.get("custom_mastering", False) or _master_payload:
+        for key in (
+            "hp", "ls_f", "ls_g", "mid_f", "mid_g", "mid_q",
+            "pres_f", "pres_g", "pres_q", "hs_f", "hs_g",
+            "thr", "ratio", "att", "rel", "gain", "deess_i",
+            "room_wet", "room_size", "limiter_db", "lufs", "lra",
+        ):
+            if key in _master_payload and _master_payload[key] not in (None, ""):
+                cfg[key] = float(_master_payload[key])
+    return cfg
+
+
+def trim_and_fade_waveform(samples, sr, trim_start_sec=0.0, trim_end_sec=0.0, fade_in_ms=0.0, fade_out_ms=0.0):
+    """Slices float audio by start/end seconds and applies optional linear fade-in/out."""
+    audio = np.asarray(samples, dtype=np.float32)
+    if audio.ndim > 1:
+        audio = audio.mean(axis=1)
+    total_len = len(audio)
+    if total_len == 0:
+        return audio
+
+    start_idx = max(0, min(total_len - 1, int(round(max(0.0, trim_start_sec) * sr))))
+    end_idx = total_len if trim_end_sec <= 0 else min(total_len, int(round(trim_end_sec * sr)))
+    if end_idx <= start_idx:
+        end_idx = total_len
+        start_idx = 0
+
+    sliced = audio[start_idx:end_idx].copy()
+    if fade_in_ms > 0 and len(sliced) > 4:
+        n = min(int(sr * fade_in_ms / 1000.0), len(sliced) // 2)
+        if n > 1:
+            sliced[:n] *= np.linspace(0.0, 1.0, n, dtype=np.float32)
+    if fade_out_ms > 0 and len(sliced) > 4:
+        n = min(int(sr * fade_out_ms / 1000.0), len(sliced) // 2)
+        if n > 1:
+            sliced[-n:] *= np.linspace(1.0, 0.0, n, dtype=np.float32)
+    return sliced
+
+
+def apply_pedalboard_mastering(in_wav, out_wav, preset="nicole_adam_midnight", room_amount=0.0, cfg_override=None):
     """
-    Runs Spotify Pedalboard C++ studio DSP at 44.1 kHz from MASTER_EQ_PROFILES.
+    Runs Spotify Pedalboard C++ studio DSP at 48 kHz from MASTER_EQ_PROFILES.
     Returns True if processed cleanly, False if Pedalboard is unavailable (triggers FFmpeg fallback).
     """
     try:
@@ -866,33 +917,47 @@ def apply_pedalboard_mastering(in_wav, out_wav, preset="intimate_2am", room_amou
         if audio.ndim > 1:
             audio = audio.mean(axis=1)
 
-        cfg = MASTER_EQ_PROFILES.get(preset, MASTER_EQ_PROFILES["natural_story"])
-        plugins = [
-            HighpassFilter(cutoff_frequency_hz=cfg["hp"]),
-            LowShelfFilter(cutoff_frequency_hz=cfg["ls_f"], gain_db=cfg["ls_g"], q=0.707),
-            PeakFilter(cutoff_frequency_hz=cfg["mid_f"], gain_db=cfg["mid_g"], q=cfg["mid_q"]),
-            PeakFilter(cutoff_frequency_hz=cfg["pres_f"], gain_db=cfg["pres_g"], q=cfg["pres_q"]),
-            HighShelfFilter(cutoff_frequency_hz=cfg["hs_f"], gain_db=cfg["hs_g"], q=0.707),
-            Compressor(threshold_db=cfg["thr"], ratio=cfg["ratio"], attack_ms=cfg["att"], release_ms=cfg["rel"]),
-            Gain(gain_db=cfg["gain"]),
-        ]
+        cfg = dict(cfg_override) if cfg_override is not None else build_effective_master_cfg(preset)
+        plugins = []
+        if float(cfg.get("hp", 20.0)) > 20.0:
+            plugins.append(HighpassFilter(cutoff_frequency_hz=float(cfg["hp"])))
+        if abs(float(cfg.get("ls_g", 0.0))) > 0.01:
+            plugins.append(LowShelfFilter(cutoff_frequency_hz=float(cfg["ls_f"]), gain_db=float(cfg["ls_g"]), q=0.707))
+        if abs(float(cfg.get("mid_g", 0.0))) > 0.01:
+            plugins.append(PeakFilter(cutoff_frequency_hz=float(cfg["mid_f"]), gain_db=float(cfg["mid_g"]), q=float(cfg.get("mid_q", 1.1))))
+        if abs(float(cfg.get("pres_g", 0.0))) > 0.01:
+            plugins.append(PeakFilter(cutoff_frequency_hz=float(cfg["pres_f"]), gain_db=float(cfg["pres_g"]), q=float(cfg.get("pres_q", 0.9))))
+        if abs(float(cfg.get("hs_g", 0.0))) > 0.01:
+            plugins.append(HighShelfFilter(cutoff_frequency_hz=float(cfg["hs_f"]), gain_db=float(cfg["hs_g"]), q=0.707))
+        if float(cfg.get("ratio", 1.0)) > 1.01:
+            plugins.append(
+                Compressor(
+                    threshold_db=float(cfg["thr"]),
+                    ratio=float(cfg["ratio"]),
+                    attack_ms=float(cfg["att"]),
+                    release_ms=float(cfg["rel"]),
+                )
+            )
+        if abs(float(cfg.get("gain", 0.0))) > 0.01:
+            plugins.append(Gain(gain_db=float(cfg["gain"])))
 
-        if room_amount > 0.0:
-            wet = min(0.12, room_amount * 0.40)
+        eff_room = max(0.0, min(0.6, float(room_amount if room_amount > 0 else cfg.get("room_wet", 0.0))))
+        if eff_room > 0.005:
             plugins.append(
                 Reverb(
-                    room_size=0.15,
+                    room_size=float(cfg.get("room_size", VOICE_ROOM_SIZE)),
                     damping=0.85,
-                    wet_level=wet,
-                    dry_level=1.0 - wet,
+                    wet_level=eff_room,
+                    dry_level=1.0 - eff_room,
                     width=0.5,
                 )
             )
 
-        plugins.append(Limiter(threshold_db=-1.5, release_ms=100.0))
+        limiter_db = float(cfg.get("limiter_db", -1.5))
+        if limiter_db < 0.0:
+            plugins.append(Limiter(threshold_db=limiter_db, release_ms=100.0))
 
-        board = Pedalboard(plugins)
-        processed = board(audio, sr)
+        processed = Pedalboard(plugins)(audio, sr) if plugins else audio
         sf.write(out_wav, np.asarray(processed, dtype=np.float32), sr, subtype="FLOAT")
         print(f"Applied Spotify Pedalboard mastering (preset='{preset}', sr={sr} Hz).")
         return True
@@ -1053,8 +1118,10 @@ def ensure_kokoro_models():
 
 
 def parse_kokoro_blend_spec(spec, kokoro):
-    """Parses 'af_nicole:0.65,am_adam:0.45' and returns normalized Kokoro voice tensor."""
+    """Parses 'af_nicole:0.65,am_adam:0.45' or JSON blend list and returns normalized Kokoro voice tensor."""
     available = set(kokoro.get_voices())
+    if isinstance(spec, (list, dict)):
+        spec = _coerce_blend_spec(spec)
     parts = [p.strip() for p in re.split(r"[,+]", spec or "") if p.strip()]
     entries = []
     for part in parts:
@@ -1151,18 +1218,15 @@ def _get_lavasr_enhancer():
             )
 
             def _run_onnx(wav_np, sr_in):
-                if LAVASR_KEEP_24K and not LAVASR_DENOISE:
-                    lava.enhancer.merge = FastLRMerge(
-                        sample_rate=48000, cutoff=LAVASR_CUTOFF, transition_bins=LAVASR_TRANSITION_BINS
-                    )
-                    wav_48k = _resample_poly_1d(np.asarray(wav_np, dtype=np.float32), int(sr_in), 48000)[None, :]
-                    return lava.enhancer.infer(wav_48k).squeeze().astype(np.float32), 48000
                 lava.enhancer.merge = FastLRMerge(
                     sample_rate=48000, cutoff=LAVASR_CUTOFF, transition_bins=LAVASR_TRANSITION_BINS
                 )
-                sf.write("_lava_in_16k.wav", np.asarray(wav_np, dtype=np.float32), int(sr_in))
-                w16 = lava.load_audio("_lava_in_16k.wav")
-                return lava.enhance(w16, apply_denoise=LAVASR_DENOISE), 48000
+                arr = np.asarray(wav_np, dtype=np.float32).ravel()
+                if LAVASR_KEEP_24K and not LAVASR_DENOISE:
+                    wav_48k = _resample_poly_1d(arr, int(sr_in), 48000)[None, :]
+                    return np.asarray(lava.enhancer.infer(wav_48k), dtype=np.float32).ravel(), 48000
+                w16 = _resample_poly_1d(arr, int(sr_in), 16000)[None, :]
+                return np.asarray(lava.enhance(w16, apply_denoise=LAVASR_DENOISE), dtype=np.float32).ravel(), 48000
 
             print(f"Loaded LavaSR-ONNX from '{onnx_dir}' (keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF} Hz, bins={LAVASR_TRANSITION_BINS}).")
             return _run_onnx, "onnx"
@@ -1180,27 +1244,24 @@ def _get_lavasr_enhancer():
 
         def _run_torch(wav_np, sr_in):
             arr = np.asarray(wav_np, dtype=np.float32).ravel()
-            if LAVASR_KEEP_24K and not LAVASR_DENOISE:
-                # LavaEnhance2.load_audio always forces 16 kHz internally; bypass it so 24 kHz resamples cleanly 24k -> 48k.
-                wav_t = torch.from_numpy(arr).to(model.device).unsqueeze(0)
-                model.bwe_model.lr_refiner = TorchLRMerge(
-                    sample_rate=48000,
-                    cutoff=LAVASR_CUTOFF,
-                    transition_bins=LAVASR_TRANSITION_BINS,
-                    device=model.device,
-                )
-                wav_48k = wav_t if int(sr_in) == 48000 else torchaudio.functional.resample(wav_t, int(sr_in), 48000)
+            wav_t = torch.from_numpy(arr).to(model.device).unsqueeze(0)
+            model.bwe_model.lr_refiner = TorchLRMerge(
+                sample_rate=48000,
+                cutoff=LAVASR_CUTOFF,
+                transition_bins=LAVASR_TRANSITION_BINS,
+                device=model.device,
+            )
+            with torch.inference_mode():
+                if LAVASR_KEEP_24K and not LAVASR_DENOISE:
+                    # Resample cleanly 24 kHz -> 48 kHz directly.
+                    wav_48k = wav_t if int(sr_in) == 48000 else torchaudio.functional.resample(wav_t, int(sr_in), 48000)
+                else:
+                    # Standard LavaSR path (keep_24k=False): 24 kHz -> 16 kHz -> optional ULUNAS denoise -> 48 kHz BWE.
+                    wav_16k = wav_t if int(sr_in) == 16000 else torchaudio.functional.resample(wav_t, int(sr_in), 16000)
+                    if LAVASR_DENOISE:
+                        wav_16k = model.denoiser_model.infer(wav_16k)
+                    wav_48k = torchaudio.functional.resample(wav_16k, 16000, 48000)
                 out = model.bwe_model.infer(wav_48k).reshape(-1)
-            else:
-                sf.write("_lava_torch_in.wav", arr, int(sr_in))
-                wav_in, _ = model.load_audio("_lava_torch_in.wav", input_sr=16000, cutoff=LAVASR_CUTOFF)
-                model.bwe_model.lr_refiner = TorchLRMerge(
-                    sample_rate=48000,
-                    cutoff=LAVASR_CUTOFF,
-                    transition_bins=LAVASR_TRANSITION_BINS,
-                    device=model.device,
-                )
-                out = model.enhance(wav_in, denoise=LAVASR_DENOISE, batch=(len(arr) / float(sr_in) > 8.0))
             return out.detach().cpu().numpy().squeeze().astype(np.float32), 48000
 
         print(f"Loaded PyTorch LavaSR ('YatharthS/LavaSR', keep_24k={LAVASR_KEEP_24K}, cutoff={LAVASR_CUTOFF} Hz).")
@@ -1213,7 +1274,7 @@ def _get_lavasr_enhancer():
 def generate_kokoro_voiceover(phrase_stanzas, phrases):
     """
     Synthesizes per-stanza blended Kokoro-82M speech, restores 48 kHz via LavaSR,
-    applies Rubberband pitch/tempo (-1 st, 1.00x default), and tracks exact timestamps.
+    applies Rubberband pitch/tempo (-1 st, 1.05x default), and tracks exact timestamps.
     """
     from kokoro_onnx import Kokoro
 
@@ -1323,104 +1384,109 @@ def generate_voiceover(text):
     if not (os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000):
         raise RuntimeError("Kokoro voiceover generation did not produce a valid audio file.")
 
-    # Broadcast Mastering: Spotify Pedalboard DSP -> FFmpeg De-Esser & Loudnorm
+    # Broadcast Mastering: Optional Trim/Silence Strip -> Spotify Pedalboard DSP -> FFmpeg De-Esser & Loudnorm
     raw_input = "voice_raw.wav"
+    if VOICE_TRIM_START_SEC > 0 or VOICE_TRIM_END_SEC > 0 or VOICE_FADE_IN_MS > 0 or VOICE_FADE_OUT_MS > 0:
+        raw_arr, raw_sr = sf.read(raw_input, dtype="float32")
+        edited_arr = trim_and_fade_waveform(
+            raw_arr, raw_sr,
+            trim_start_sec=VOICE_TRIM_START_SEC,
+            trim_end_sec=VOICE_TRIM_END_SEC,
+            fade_in_ms=VOICE_FADE_IN_MS,
+            fade_out_ms=VOICE_FADE_OUT_MS,
+        )
+        sf.write("voice_trimmed.wav", edited_arr, raw_sr, subtype="FLOAT")
+        raw_input = "voice_trimmed.wav"
+
     effective_preset = PEDALBOARD_PRESET
-    m_cfg = MASTER_EQ_PROFILES.get(effective_preset, MASTER_EQ_PROFILES["intimate_2am"])
-    deesser_filter = m_cfg["deess"]
-    loudnorm_filter = f"loudnorm=I={m_cfg['lufs']}:TP=-1.5:LRA={m_cfg['lra']}"
+    m_cfg = build_effective_master_cfg(effective_preset)
+    deess_i = max(0.0, min(1.0, float(m_cfg.get("deess_i", 0.0))))
+    target_lufs = float(m_cfg.get("lufs", -16.0))
+    lra = float(m_cfg.get("lra", 6.0))
     master_sr = 48000 if USE_LAVASR else 44100
 
+    post_filters = []
+    if deess_i > 0.01 and effective_preset != "none":
+        post_filters.append(f"deesser=i={deess_i:.2f}:m=0.38:f=0.50:s=o")
+    post_filters.append("pan=stereo|c0=c0|c1=c0")
+    if target_lufs < -1.0 and effective_preset != "none":
+        post_filters.append(f"loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA={lra:.1f}")
+    post_af = ",".join(post_filters)
+
+    pre_filters = []
+    if VOICE_STRIP_SILENCE:
+        pre_filters.extend([
+            f"silenceremove=start_periods=1:start_duration=0.05:start_threshold={VOICE_SILENCE_DB:.1f}dB",
+            "areverse",
+            f"silenceremove=start_periods=1:start_duration=0.05:start_threshold={VOICE_SILENCE_DB:.1f}dB",
+            "areverse",
+        ])
+
     pb_done = False
-    if USE_PEDALBOARD:
-        # Stage 1: Prepare float mono WAV at master sample rate before Pedalboard
-        pre_chain = [f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
+    if USE_PEDALBOARD and effective_preset != "none":
+        # Stage 1: Prepare float mono WAV at master sample rate (with optional silence strip) before Pedalboard
+        pre_chain = [*pre_filters, f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
         try:
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", raw_input,
                     "-af", ",".join(pre_chain),
                     "-ar", str(master_sr), "-ac", "1", "-c:a", "pcm_f32le",
-                    "voice_44k.wav"
+                    "voice_pre.wav"
                 ],
                 check=True,
                 capture_output=True
             )
             # Stage 2: Spotify Pedalboard C++ studio EQ, compression, optional room, and limiter
             pb_done = apply_pedalboard_mastering(
-                "voice_44k.wav",
+                "voice_pre.wav",
                 "voice_pb.wav",
                 preset=effective_preset,
                 room_amount=VOICE_ROOM,
+                cfg_override=m_cfg,
             )
         except Exception as e_pre:
             print(f"Pedalboard pre-stage skipped: {e_pre}")
 
-    def _build_stage3_graph(pre_filters=None):
-        """Builds 4.3 kHz LR4 split-band vocal de-esser -> dual-mono stereo -> EBU R128 loudnorm graph."""
-        src = "[0:a]"
-        prefix = f"{src}{','.join(pre_filters)}[pre];" if pre_filters else ""
-        split_in = "[pre]" if pre_filters else src
-        return (
-            f"{prefix}"
-            f"{split_in}asplit=2[de_lo][de_hi];"
-            f"[de_lo]lowpass=f=4300:poles=2,lowpass=f=4300:poles=2[de_lo_b];"
-            f"[de_hi]highpass=f=4300:poles=2,highpass=f=4300:poles=2,"
-            f"equalizer=f=5800:t=q:w=1.4:g=-2.4,"
-            f"acompressor=threshold=0.008:ratio=7.5:attack=1.0:release=45:knee=5[de_hi_b];"
-            f"[de_lo_b][de_hi_b]amix=inputs=2:normalize=0,"
-            f"{deesser_filter},"
-            f"pan=stereo|c0=c0|c1=c0,"
-            f"{loudnorm_filter}[vout]"
-        )
-
     if pb_done:
-        # Stage 3: Split-band 4.3 kHz LR4 de-essing + dual-mono stereo -> EBU R128 loudness (stereo BEFORE loudnorm)
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", "voice_pb.wav",
-                    "-filter_complex", _build_stage3_graph(),
-                    "-map", "[vout]", "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                ],
-                check=True
-            )
-        except Exception as e_fin:
-            print(f"Post-Pedalboard finishing fallback: {e_fin}")
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", "voice_pb.wav",
-                    "-af", f"{deesser_filter},pan=stereo|c0=c0|c1=c0,{loudnorm_filter}",
-                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                ],
-                check=True
-            )
-    else:
-        # Pure FFmpeg fallback chain driven from MASTER_EQ_PROFILES
-        chain = [
-            f"aformat=sample_rates={master_sr}:channel_layouts=mono",
-            f"highpass=f={m_cfg['hp']:.0f}",
-            f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}",
-            f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}",
-            f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}",
-            f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}",
-        ]
-        comp_filter = (
-            f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
-            f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+        # Stage 3: FFmpeg de-esser -> dual-mono stereo -> EBU R128 loudnorm (stereo BEFORE loudnorm)
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-i", "voice_pb.wav",
+                "-af", post_af,
+                "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+            ],
+            check=True
         )
-
-        if VOICE_ROOM > 0:
-            chain.append(
-                f"aecho=0.9:0.9:40|85:{VOICE_ROOM:.3f}|{VOICE_ROOM / 2:.3f}"
-            )
-        chain.append(comp_filter)
+    else:
+        # Pure FFmpeg fallback chain driven from build_effective_master_cfg
+        chain = [*pre_filters, f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
+        if effective_preset != "none":
+            if float(m_cfg.get("hp", 20.0)) > 20.0:
+                chain.append(f"highpass=f={m_cfg['hp']:.0f}")
+            if abs(float(m_cfg.get("ls_g", 0.0))) > 0.01:
+                chain.append(f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}")
+            if abs(float(m_cfg.get("mid_g", 0.0))) > 0.01:
+                chain.append(f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}")
+            if abs(float(m_cfg.get("pres_g", 0.0))) > 0.01:
+                chain.append(f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}")
+            if abs(float(m_cfg.get("hs_g", 0.0))) > 0.01:
+                chain.append(f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}")
+            if float(m_cfg.get("ratio", 1.0)) > 1.01:
+                chain.append(
+                    f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
+                    f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+                )
+            eff_room = max(0.0, min(0.6, VOICE_ROOM if VOICE_ROOM > 0 else float(m_cfg.get("room_wet", 0.0))))
+            if eff_room > 0.005:
+                chain.append(f"aecho=0.9:0.9:40|85:{eff_room:.3f}|{eff_room / 2:.3f}")
+        chain.extend(post_filters)
         try:
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", raw_input,
-                    "-filter_complex", _build_stage3_graph(chain),
-                    "-map", "[vout]", "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                    "-af", ",".join(chain),
+                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
             )
@@ -1429,7 +1495,7 @@ def generate_voiceover(text):
             subprocess.run(
                 [
                     "ffmpeg", "-y", "-i", raw_input,
-                    "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0",
+                    "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0:TP=-1.5:LRA=6.0",
                     "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
@@ -2341,8 +2407,7 @@ def render_ffmpeg(
     voice_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
     mix_sr = 48000 if USE_LAVASR else 44100
 
-    # Studio Audio Mix matching Kokoro-LavaSR Studio Pro:
-    # Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -28 dB music bed + sidechain ducking
+    # Studio Audio Mix: Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -24 dB ducked music bed
     duck_chain = (
         f"[piano_eq][voice_sc]sidechaincompress=threshold=0.015:ratio=4.5:attack=40:release=350[piano_ducked];"
         if MUSIC_DUCKING
