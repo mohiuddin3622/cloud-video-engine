@@ -125,11 +125,11 @@ def _env_int(name, default):
 # Kokoro-82M + LavaSR Studio sound configuration
 KOKORO_BLEND = (
     str(payload.get("kokoro_blend") or "").strip()
-    or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_adam:0.45").strip()
+    or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_onyx:0.45").strip()
 )
 KOKORO_LANG = os.environ.get("KOKORO_LANG", "en-us").strip()
-KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.15)))
-KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.50)))
+KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.30)))
+KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.25)))
 KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _env_float("KOKORO_CLAUSE_PAUSE", 0.10)))
 KOKORO_TRIM = os.environ.get("KOKORO_TRIM", "1").strip() != "0"
 
@@ -1053,7 +1053,7 @@ def ensure_kokoro_models():
 
 
 def parse_kokoro_blend_spec(spec, kokoro):
-    """Parses 'af_nicole:0.65,am_adam:0.45' and returns normalized Kokoro voice tensor."""
+    """Parses 'af_nicole:0.65,am_onyx:0.45' and returns normalized Kokoro voice tensor."""
     available = set(kokoro.get_voices())
     parts = [p.strip() for p in re.split(r"[,+]", spec or "") if p.strip()]
     entries = []
@@ -1064,7 +1064,7 @@ def parse_kokoro_blend_spec(spec, kokoro):
         else:
             entries.append((part.strip(), 1.0))
     if not entries:
-        entries = [("af_nicole", 0.65), ("am_adam", 0.45)]
+        entries = [("af_nicole", 0.65), ("am_onyx", 0.45)]
     for name, w in entries:
         if name not in available:
             raise ValueError(f"Unknown Kokoro voice '{name}'.")
