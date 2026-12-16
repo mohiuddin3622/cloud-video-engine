@@ -5,8 +5,19 @@ on:
     types: [render_video]
   workflow_dispatch:
     inputs:
+      tts_primary:
+        description: "Primary TTS engine (gemini = Gemini 3.8 Flash TTS with Kokoro fallback; kokoro = Kokoro only)"
+        type: choice
+        options:
+          - "gemini"
+          - "kokoro"
+        default: "gemini"
+      gemini_voice:
+        description: "Gemini 3.8 Flash TTS voice name or Voice Design ID (e.g. riko)"
+        type: string
+        default: "riko"
       kokoro_blend:
-        description: "Kokoro-82M voice blend weights (e.g. af_nicole:0.65,am_adam:0.45)"
+        description: "Secondary fallback Kokoro-82M voice blend weights (e.g. af_nicole:0.65,am_adam:0.45)"
         type: string
         default: "af_nicole:0.65,am_adam:0.45"
       pedalboard_preset:
@@ -37,8 +48,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
-    # Shared across steps. Automated runs use Kokoro-82M blend + LavaSR 48 kHz + Nicole Adam Midnight rack.
+    # Shared across steps. Automated runs try Gemini 3.8 Flash TTS first, falling back cleanly to Kokoro + LavaSR.
     env:
+      TTS_PRIMARY: ${{ inputs.tts_primary || 'gemini' }}
       PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'nicole_adam_midnight' }}
       CAPTION_STYLE: ${{ inputs.caption_style || 'whisprs' }}
       GITHUB_RUN_NUMBER: ${{ github.run_number }}
@@ -178,7 +190,17 @@ jobs:
           HF_HOME: ~/.cache/huggingface
           HF_HUB_DISABLE_TELEMETRY: "1"
 
-          # KOKORO-82M + LAVASR + NICOLE ADAM MIDNIGHT AUDIO SYSTEM
+          # PRIMARY TTS: GEMINI 3.8 FLASH TTS (v1beta Interactions API)
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_TTS_MODEL: "gemini-3.8-flash-tts"
+          GEMINI_TTS_VOICE: ${{ inputs.gemini_voice || 'riko' }}
+          GEMINI_TTS_STYLE: "calm, warm, unhurried midnight storytelling"
+          GEMINI_TTS_TIMEOUT: "45"
+          GEMINI_TTS_MAX_RETRIES: "2"
+          GEMINI_TTS_DELAY: "0.25"
+          GEMINI_USE_LAVASR: "0"
+
+          # SECONDARY FALLBACK: KOKORO-82M + LAVASR + NICOLE ADAM MIDNIGHT AUDIO SYSTEM
           KOKORO_BLEND: ${{ inputs.kokoro_blend || 'af_nicole:0.65,am_adam:0.45' }}
           KOKORO_LANG: "en-us"
           KOKORO_SPEED: "1.3"
