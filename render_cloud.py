@@ -1,4 +1,5 @@
 import os
+import io
 import re
 import sys
 import glob
@@ -122,6 +123,7 @@ def _env_int(name, default):
 # 4. VOICE GENERATION (KOKORO-82M + LAVASR 48 KHZ + SPOTIFY PEDALBOARD)
 # ============================================================================
 
+_tts_payload = payload.get("gemini_tts") if isinstance(payload.get("gemini_tts"), dict) else {}
 _lavasr_payload = payload.get("lavasr") if isinstance(payload.get("lavasr"), dict) else {}
 _master_payload = payload.get("mastering") if isinstance(payload.get("mastering"), dict) else {}
 
@@ -173,7 +175,33 @@ def _coerce_blend_spec(raw_blend):
     return str(raw_blend or "").strip()
 
 
-# Kokoro-82M + LavaSR Nicole-Adam Midnight Studio configuration
+# Primary TTS: Gemini 3.8 Flash TTS (Interactions API v1beta); Secondary fallback: Kokoro-82M + LavaSR
+TTS_PRIMARY = (
+    str(payload.get("tts_primary") or os.environ.get("TTS_PRIMARY", "gemini")).strip().lower()
+)
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_TTS_MODEL = (
+    str(_tts_payload.get("model") or payload.get("gemini_tts_model") or os.environ.get("GEMINI_TTS_MODEL", "gemini-3.8-flash-tts"))
+    .strip()
+)
+GEMINI_TTS_VOICE = (
+    str(_tts_payload.get("voice") or payload.get("gemini_voice") or os.environ.get("GEMINI_TTS_VOICE", "riko"))
+    .strip()
+)
+GEMINI_TTS_STYLE = (
+    str(
+        _tts_payload.get("style")
+        if "style" in _tts_payload
+        else (payload.get("gemini_tts_style") if "gemini_tts_style" in payload else os.environ.get("GEMINI_TTS_STYLE", "calm, warm, unhurried midnight storytelling"))
+    )
+    .strip()
+)
+GEMINI_TTS_TIMEOUT = max(10, _cfg_int(_tts_payload, "timeout", "GEMINI_TTS_TIMEOUT", 45))
+GEMINI_TTS_MAX_RETRIES = max(0, min(5, _cfg_int(_tts_payload, "max_retries", "GEMINI_TTS_MAX_RETRIES", 2)))
+GEMINI_TTS_DELAY = max(0.0, min(5.0, _cfg_float(_tts_payload, "delay_sec", "GEMINI_TTS_DELAY", 0.25)))
+GEMINI_USE_LAVASR = _cfg_bool(_tts_payload, "use_lavasr", "GEMINI_USE_LAVASR", False)
+
+# Kokoro-82M + LavaSR Nicole-Adam Midnight Studio configuration (Secondary fallback)
 KOKORO_BLEND = (
     _coerce_blend_spec(payload.get("kokoro_blend"))
     or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_adam:0.45").strip()
@@ -1271,6 +1299,215 @@ def _get_lavasr_enhancer():
         return None, "resample"
 
 
+def _gemini_headers(api_key):
+    return {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+
+
+def _resolve_gemini_voice(api_key, requested_voice):
+    """
+    Resolves a requested voice name/display_name (e.g. 'riko') or ID against
+    GET /v1beta/voices so Extended Voice Library names resolve cleanly.
+    """
+    target = (requested_voice or "").strip()
+    if not target:
+        return "Kore"
+    if target.startswith(("voice_", "voicekey_")):
+        return target
+
+    lang_prefix = (KOKORO_LANG or "en-us").split("-", 1)[0].lower()
+    try:
+        resp = requests.get(
+            "https://generativelanguage.googleapis.com/v1beta/voices",
+            headers={"x-goog-api-key": api_key},
+            params={"search": target, "page_size": 100},
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            voices = resp.json().get("voices") or []
+            t_low = target.lower()
+            exact_id = [v for v in voices if str(v.get("id") or "").lower() == t_low]
+            exact_disp = [v for v in voices if str(v.get("display_name") or "").lower() == t_low]
+            pool = exact_id or exact_disp
+            if pool:
+                preferred = [
+                    v for v in pool
+                    if str(v.get("language_code") or "").lower().startswith(lang_prefix)
+                ]
+                chosen = preferred[0] if preferred else pool[0]
+                resolved = str(chosen.get("id") or target)
+                if resolved != target:
+                    print(
+                        f"Resolved Gemini voice '{target}' -> '{resolved}' "
+                        f"(display_name='{chosen.get('display_name', '')}', lang='{chosen.get('language_code', '')}')"
+                    )
+                return resolved
+    except Exception as e:
+        print(f"Gemini voice lookup warning ({e}); using '{target}' directly.")
+
+    return target
+
+
+def _decode_gemini_audio(audio_b64, mime_type="audio/wav"):
+    """Decodes base64 WAV or L16 PCM returned by Gemini 3.8 Flash TTS into mono float32 + sr."""
+    raw_bytes = base64.b64decode(audio_b64)
+    if not raw_bytes:
+        raise RuntimeError("Gemini TTS returned empty audio payload.")
+    mt = (mime_type or "").lower()
+    if "l16" in mt or "pcm" in mt:
+        sr_m = re.search(r"rate=(\d+)", mt)
+        sr = int(sr_m.group(1)) if sr_m else 24000
+        samples = np.frombuffer(raw_bytes, dtype="<i2").astype(np.float32) / 32768.0
+        return samples.ravel(), sr
+    wav_np, sr = sf.read(io.BytesIO(raw_bytes), dtype="float32")
+    if wav_np.ndim > 1:
+        wav_np = wav_np.mean(axis=1)
+    return np.asarray(wav_np, dtype=np.float32).ravel(), int(sr)
+
+
+def _call_gemini_tts_phrase(api_key, phrase, voice_name):
+    """Calls Gemini 3.8 Flash TTS (v1beta/interactions) with retry/backoff for a single stanza."""
+    content_item = {"type": "text", "text": phrase}
+    if GEMINI_TTS_STYLE:
+        content_item["annotations"] = [{"type": "speech_metadata", "style": GEMINI_TTS_STYLE}]
+
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    candidate_voices = [voice_name]
+    if voice_name and voice_name[0].islower() and not voice_name.startswith(("voice_", "voicekey_")):
+        titled = voice_name.title()
+        if titled != voice_name:
+            candidate_voices.append(titled)
+
+    last_err = None
+    for v_cand in candidate_voices:
+        payload_body = {
+            "model": GEMINI_TTS_MODEL,
+            "input": [{"type": "user_input", "content": [content_item]}],
+            "response_format": {"type": "audio"},
+            "generation_config": {"speech_config": [{"voice": v_cand}]},
+        }
+        for attempt in range(GEMINI_TTS_MAX_RETRIES + 1):
+            try:
+                resp = requests.post(
+                    url,
+                    headers=_gemini_headers(api_key),
+                    json=payload_body,
+                    timeout=GEMINI_TTS_TIMEOUT,
+                )
+            except Exception as exc:
+                last_err = exc
+                if attempt < GEMINI_TTS_MAX_RETRIES:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise RuntimeError(f"Gemini TTS request failed: {exc}") from exc
+
+            if resp.status_code == 200:
+                data = resp.json()
+                audio_part = None
+                for step in data.get("steps") or []:
+                    if step.get("type") == "model_output":
+                        for c in step.get("content") or []:
+                            if c.get("type") == "audio" and c.get("data"):
+                                audio_part = c
+                if audio_part is None and isinstance(data.get("output_audio"), dict) and data["output_audio"].get("data"):
+                    audio_part = data["output_audio"]
+                if not audio_part:
+                    raise RuntimeError(f"Gemini TTS response missing audio content: {str(data)[:240]}")
+
+                wav_np, sr = _decode_gemini_audio(audio_part["data"], audio_part.get("mime_type", "audio/wav"))
+                if len(wav_np) < int(sr * 0.12) or float(np.max(np.abs(wav_np))) < 1e-4:
+                    raise RuntimeError("Gemini TTS returned silent or truncated audio.")
+                return wav_np, sr, v_cand
+
+            err_body = resp.text[:300]
+            last_err = RuntimeError(f"HTTP {resp.status_code}: {err_body}")
+            if resp.status_code in (429, 500, 502, 503, 504) and attempt < GEMINI_TTS_MAX_RETRIES:
+                ra = resp.headers.get("Retry-After", "").strip()
+                wait_s = min(8.0, float(ra)) if ra.replace(".", "", 1).isdigit() else 1.5 * (attempt + 1)
+                print(f"Gemini TTS HTTP {resp.status_code}; retrying in {wait_s:.1f}s...")
+                time.sleep(wait_s)
+                continue
+            if resp.status_code == 400 and v_cand != candidate_voices[-1] and "voice" in err_body.lower():
+                print(f"Gemini voice '{v_cand}' rejected; retrying as '{candidate_voices[-1]}'...")
+                break
+            raise last_err
+
+    raise last_err or RuntimeError("Gemini TTS synthesis failed.")
+
+
+def generate_gemini_voiceover(phrase_stanzas, phrases):
+    """
+    Primary TTS engine: Gemini 3.8 Flash TTS (v1beta/interactions).
+    Synthesizes all stanzas in memory first so any API failure triggers clean full-Reel fallback to Kokoro.
+    """
+    global LAST_STANZA_SPLIT_OFFSETS
+    if not GEMINI_API_KEY:
+        raise RuntimeError("GEMINI_API_KEY is not configured.")
+
+    from scipy import signal as scipy_signal
+
+    resolved_voice = _resolve_gemini_voice(GEMINI_API_KEY, GEMINI_TTS_VOICE)
+    print(
+        f"Gemini Primary TTS -> model={GEMINI_TTS_MODEL} | voice={resolved_voice} | "
+        f"style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR}"
+    )
+
+    lava_runner, lava_backend = _get_lavasr_enhancer() if (GEMINI_USE_LAVASR and USE_LAVASR) else (None, "off")
+    target_sr = 48000
+    stanza_arrays = []
+    stanza_splits = []
+    total_phrases = len(phrases)
+
+    for i, phrase in enumerate(phrases):
+        if i > 0 and GEMINI_TTS_DELAY > 0:
+            time.sleep(GEMINI_TTS_DELAY)
+
+        wav_np, sr_in, used_v = _call_gemini_tts_phrase(GEMINI_API_KEY, phrase, resolved_voice)
+        resolved_voice = used_v
+
+        if lava_runner is not None:
+            wav_np, out_sr = lava_runner(wav_np, sr_in)
+            if int(out_sr) != target_sr:
+                g = math.gcd(int(out_sr), target_sr)
+                wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(out_sr) // g).astype(np.float32)
+        elif int(sr_in) != target_sr:
+            g = math.gcd(int(sr_in), target_sr)
+            wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(sr_in) // g).astype(np.float32)
+
+        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=20)
+        stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
+        _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
+        stanza_arrays.append(wav_np)
+
+    segments = []
+    cumulative_samples = 0
+    sentence_start_times = []
+    sentence_end_times = []
+    for i, (phrase, wav_np) in enumerate(zip(phrases, stanza_arrays)):
+        sent_start_sec = round(VO_START_DELAY + (cumulative_samples / float(target_sr)), 2)
+        sentence_start_times.append(sent_start_sec)
+        print(f"Gemini stanza {i + 1}/{total_phrases} | Start={sent_start_sec:.2f}s | {phrase}")
+        segments.append(wav_np)
+        cumulative_samples += len(wav_np)
+        sentence_end_times.append(round(VO_START_DELAY + (cumulative_samples / float(target_sr)), 2))
+
+        if i < total_phrases - 1:
+            next_is_final = (i + 1 == total_phrases - 1)
+            ends_sentence = phrase.rstrip().endswith((".", "!", "?"))
+            pause_sec = (FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC) if ends_sentence else min(STANZA_PAUSE_SEC, 0.28)
+            pause_samples = np.zeros(int(round(target_sr * pause_sec)), dtype=np.float32)
+            segments.append(pause_samples)
+            cumulative_samples += len(pause_samples)
+
+    segments.append(np.zeros(int(round(target_sr * 0.05)), dtype=np.float32))
+    sf.write("voice_raw.wav", np.concatenate(segments), target_sr, subtype="FLOAT")
+    LAST_STANZA_SPLIT_OFFSETS = stanza_splits
+    print(f"Gemini Primary TTS ({GEMINI_TTS_MODEL}, lavasr={lava_backend}) synthesis completed @ {target_sr} Hz.")
+    return sentence_start_times, sentence_end_times
+
+
 def generate_kokoro_voiceover(phrase_stanzas, phrases):
     """
     Synthesizes per-stanza blended Kokoro-82M speech, restores 48 kHz via LavaSR,
@@ -1378,13 +1615,30 @@ def generate_voiceover(text):
         ]
         phrases = list(phrase_stanzas)
 
-    sentence_start_times, sentence_end_times = generate_kokoro_voiceover(
-        phrase_stanzas, phrases
-    )
-    if not (os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000):
-        raise RuntimeError("Kokoro voiceover generation did not produce a valid audio file.")
+    used_engine = "kokoro"
+    if TTS_PRIMARY == "gemini":
+        try:
+            sentence_start_times, sentence_end_times = generate_gemini_voiceover(
+                phrase_stanzas, phrases
+            )
+            used_engine = "gemini"
+        except Exception as e_gem:
+            print(f"Gemini Primary TTS failed ({e_gem}); falling back to Kokoro + LavaSR...")
+            LAST_STANZA_SPLIT_OFFSETS = []
+            sentence_start_times, sentence_end_times = generate_kokoro_voiceover(
+                phrase_stanzas, phrases
+            )
+    else:
+        sentence_start_times, sentence_end_times = generate_kokoro_voiceover(
+            phrase_stanzas, phrases
+        )
 
-    # Broadcast Mastering: Optional Trim/Silence Strip -> Spotify Pedalboard DSP -> FFmpeg De-Esser & Loudnorm
+    if not (os.path.exists("voice_raw.wav") and os.path.getsize("voice_raw.wav") > 2000):
+        raise RuntimeError(f"{used_engine} voiceover generation did not produce a valid audio file.")
+
+    # Broadcast Mastering:
+    # - Gemini primary: preserve native Gemini voice timbre -> optional trim/fade -> dual-mono stereo -> -16 LUFS
+    # - Kokoro secondary fallback: optional trim/fade -> Spotify Pedalboard ('nicole_adam_midnight') -> de-ess -> -16 LUFS
     raw_input = "voice_raw.wav"
     if VOICE_TRIM_START_SEC > 0 or VOICE_TRIM_END_SEC > 0 or VOICE_FADE_IN_MS > 0 or VOICE_FADE_OUT_MS > 0:
         raw_arr, raw_sr = sf.read(raw_input, dtype="float32")
@@ -1398,108 +1652,121 @@ def generate_voiceover(text):
         sf.write("voice_trimmed.wav", edited_arr, raw_sr, subtype="FLOAT")
         raw_input = "voice_trimmed.wav"
 
-    effective_preset = PEDALBOARD_PRESET
-    m_cfg = build_effective_master_cfg(effective_preset)
-    deess_i = max(0.0, min(1.0, float(m_cfg.get("deess_i", 0.0))))
-    target_lufs = float(m_cfg.get("lufs", -16.0))
-    lra = float(m_cfg.get("lra", 6.0))
-    master_sr = 48000 if USE_LAVASR else 44100
-
-    post_filters = []
-    if deess_i > 0.01 and effective_preset != "none":
-        post_filters.append(f"deesser=i={deess_i:.2f}:m=0.38:f=0.50:s=o")
-    post_filters.append("pan=stereo|c0=c0|c1=c0")
-    if target_lufs < -1.0 and effective_preset != "none":
-        post_filters.append(f"loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA={lra:.1f}")
-    post_af = ",".join(post_filters)
-
-    pre_filters = []
-    if VOICE_STRIP_SILENCE:
-        pre_filters.extend([
-            f"silenceremove=start_periods=1:start_duration=0.05:start_threshold={VOICE_SILENCE_DB:.1f}dB",
-            "areverse",
-            f"silenceremove=start_periods=1:start_duration=0.05:start_threshold={VOICE_SILENCE_DB:.1f}dB",
-            "areverse",
-        ])
-
-    pb_done = False
-    if USE_PEDALBOARD and effective_preset != "none":
-        # Stage 1: Prepare float mono WAV at master sample rate (with optional silence strip) before Pedalboard
-        pre_chain = [*pre_filters, f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", raw_input,
-                    "-af", ",".join(pre_chain),
-                    "-ar", str(master_sr), "-ac", "1", "-c:a", "pcm_f32le",
-                    "voice_pre.wav"
-                ],
-                check=True,
-                capture_output=True
-            )
-            # Stage 2: Spotify Pedalboard C++ studio EQ, compression, optional room, and limiter
-            pb_done = apply_pedalboard_mastering(
-                "voice_pre.wav",
-                "voice_pb.wav",
-                preset=effective_preset,
-                room_amount=VOICE_ROOM,
-                cfg_override=m_cfg,
-            )
-        except Exception as e_pre:
-            print(f"Pedalboard pre-stage skipped: {e_pre}")
-
-    if pb_done:
-        # Stage 3: FFmpeg de-esser -> dual-mono stereo -> EBU R128 loudnorm (stereo BEFORE loudnorm)
+    if used_engine == "gemini":
+        gem_master_sr = 48000
+        gem_af = "aformat=sample_rates=48000:channel_layouts=mono,pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0:TP=-1.5:LRA=6.0"
         subprocess.run(
             [
-                "ffmpeg", "-y", "-i", "voice_pb.wav",
-                "-af", post_af,
-                "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                "ffmpeg", "-y", "-i", raw_input,
+                "-af", gem_af,
+                "-ar", str(gem_master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
             ],
             check=True
         )
+        print("Applied clean EBU R128 mastering (-16.0 LUFS @ 48000 Hz) for Gemini TTS primary.")
     else:
-        # Pure FFmpeg fallback chain driven from build_effective_master_cfg
-        chain = [*pre_filters, f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
-        if effective_preset != "none":
-            if float(m_cfg.get("hp", 20.0)) > 20.0:
-                chain.append(f"highpass=f={m_cfg['hp']:.0f}")
-            if abs(float(m_cfg.get("ls_g", 0.0))) > 0.01:
-                chain.append(f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}")
-            if abs(float(m_cfg.get("mid_g", 0.0))) > 0.01:
-                chain.append(f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}")
-            if abs(float(m_cfg.get("pres_g", 0.0))) > 0.01:
-                chain.append(f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}")
-            if abs(float(m_cfg.get("hs_g", 0.0))) > 0.01:
-                chain.append(f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}")
-            if float(m_cfg.get("ratio", 1.0)) > 1.01:
-                chain.append(
-                    f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
-                    f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+        effective_preset = PEDALBOARD_PRESET
+        m_cfg = build_effective_master_cfg(effective_preset)
+        deess_i = max(0.0, min(1.0, float(m_cfg.get("deess_i", 0.0))))
+        target_lufs = float(m_cfg.get("lufs", -16.0))
+        lra = float(m_cfg.get("lra", 6.0))
+        master_sr = 48000 if USE_LAVASR else 44100
+
+        post_filters = []
+        if deess_i > 0.01 and effective_preset != "none":
+            post_filters.append(f"deesser=i={deess_i:.2f}:m=0.38:f=0.50:s=o")
+        post_filters.append("pan=stereo|c0=c0|c1=c0")
+        if target_lufs < -1.0 and effective_preset != "none":
+            post_filters.append(f"loudnorm=I={target_lufs:.1f}:TP=-1.5:LRA={lra:.1f}")
+        post_af = ",".join(post_filters)
+
+        pre_filters = []
+        if VOICE_STRIP_SILENCE:
+            pre_filters.extend([
+                f"silenceremove=start_periods=1:start_duration=0.05:start_threshold={VOICE_SILENCE_DB:.1f}dB",
+                "areverse",
+                f"silenceremove=start_periods=1:start_duration=0.05:start_threshold={VOICE_SILENCE_DB:.1f}dB",
+                "areverse",
+            ])
+
+        pb_done = False
+        if USE_PEDALBOARD and effective_preset != "none":
+            # Stage 1: Prepare float mono WAV at master sample rate (with optional silence strip) before Pedalboard
+            pre_chain = [*pre_filters, f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", raw_input,
+                        "-af", ",".join(pre_chain),
+                        "-ar", str(master_sr), "-ac", "1", "-c:a", "pcm_f32le",
+                        "voice_pre.wav"
+                    ],
+                    check=True,
+                    capture_output=True
                 )
-            eff_room = max(0.0, min(0.6, VOICE_ROOM if VOICE_ROOM > 0 else float(m_cfg.get("room_wet", 0.0))))
-            if eff_room > 0.005:
-                chain.append(f"aecho=0.9:0.9:40|85:{eff_room:.3f}|{eff_room / 2:.3f}")
-        chain.extend(post_filters)
-        try:
+                # Stage 2: Spotify Pedalboard C++ studio EQ, compression, optional room, and limiter
+                pb_done = apply_pedalboard_mastering(
+                    "voice_pre.wav",
+                    "voice_pb.wav",
+                    preset=effective_preset,
+                    room_amount=VOICE_ROOM,
+                    cfg_override=m_cfg,
+                )
+            except Exception as e_pre:
+                print(f"Pedalboard pre-stage skipped: {e_pre}")
+
+        if pb_done:
+            # Stage 3: FFmpeg de-esser -> dual-mono stereo -> EBU R128 loudnorm (stereo BEFORE loudnorm)
             subprocess.run(
                 [
-                    "ffmpeg", "-y", "-i", raw_input,
-                    "-af", ",".join(chain),
+                    "ffmpeg", "-y", "-i", "voice_pb.wav",
+                    "-af", post_af,
                     "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
                 ],
                 check=True
             )
-        except Exception as e:
-            print(f"Mastering fallback: {e}")
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-i", raw_input,
-                    "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0:TP=-1.5:LRA=6.0",
-                    "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
-                ],
-                check=True
-            )
+        else:
+            # Pure FFmpeg fallback chain driven from build_effective_master_cfg
+            chain = [*pre_filters, f"aformat=sample_rates={master_sr}:channel_layouts=mono"]
+            if effective_preset != "none":
+                if float(m_cfg.get("hp", 20.0)) > 20.0:
+                    chain.append(f"highpass=f={m_cfg['hp']:.0f}")
+                if abs(float(m_cfg.get("ls_g", 0.0))) > 0.01:
+                    chain.append(f"equalizer=f={m_cfg['ls_f']:.0f}:width_type=o:w=1.2:g={m_cfg['ls_g']:.1f}")
+                if abs(float(m_cfg.get("mid_g", 0.0))) > 0.01:
+                    chain.append(f"equalizer=f={m_cfg['mid_f']:.0f}:width_type=o:w={m_cfg['mid_q']:.1f}:g={m_cfg['mid_g']:.1f}")
+                if abs(float(m_cfg.get("pres_g", 0.0))) > 0.01:
+                    chain.append(f"equalizer=f={m_cfg['pres_f']:.0f}:width_type=o:w={m_cfg['pres_q']:.1f}:g={m_cfg['pres_g']:.1f}")
+                if abs(float(m_cfg.get("hs_g", 0.0))) > 0.01:
+                    chain.append(f"treble=g={m_cfg['hs_g']:.1f}:f={m_cfg['hs_f']:.0f}")
+                if float(m_cfg.get("ratio", 1.0)) > 1.01:
+                    chain.append(
+                        f"acompressor=threshold={m_cfg['comp_thr']}:ratio={m_cfg['ratio']}:"
+                        f"attack={m_cfg['att']:.0f}:release={m_cfg['rel']:.0f}:makeup={m_cfg['makeup']}"
+                    )
+                eff_room = max(0.0, min(0.6, VOICE_ROOM if VOICE_ROOM > 0 else float(m_cfg.get("room_wet", 0.0))))
+                if eff_room > 0.005:
+                    chain.append(f"aecho=0.9:0.9:40|85:{eff_room:.3f}|{eff_room / 2:.3f}")
+            chain.extend(post_filters)
+            try:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", raw_input,
+                        "-af", ",".join(chain),
+                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                    ],
+                    check=True
+                )
+            except Exception as e:
+                print(f"Mastering fallback: {e}")
+                subprocess.run(
+                    [
+                        "ffmpeg", "-y", "-i", raw_input,
+                        "-af", "pan=stereo|c0=c0|c1=c0,loudnorm=I=-16.0:TP=-1.5:LRA=6.0",
+                        "-ar", str(master_sr), "-ac", "2", "-c:a", "pcm_f32le", "voice.wav"
+                    ],
+                    check=True
+                )
 
     voice_out_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
     if len(sentence_start_times) != len(phrases):
@@ -2584,7 +2851,8 @@ def main():
     print("=" * 65)
     print(f"Title: {title} | Niche: {niche} | Style: {CAPTION_STYLE}")
     print(
-        f"Engine: Kokoro-82M + LavaSR ({USE_LAVASR}) | Blend: {KOKORO_BLEND} | Speed: {KOKORO_SPEED}x | "
+        f"Primary TTS: {TTS_PRIMARY} (model={GEMINI_TTS_MODEL}, voice={GEMINI_TTS_VOICE}) | "
+        f"Fallback: Kokoro-82M + LavaSR ({USE_LAVASR}) | Blend: {KOKORO_BLEND} | Speed: {KOKORO_SPEED}x | "
         f"Pitch: {VOICE_PITCH_SEMITONES:+.1f}st | Tempo: {VOICE_TEMPO:.2f}x | "
         f"Pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
     )
