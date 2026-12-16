@@ -129,8 +129,8 @@ KOKORO_BLEND = (
 )
 KOKORO_LANG = os.environ.get("KOKORO_LANG", "en-us").strip()
 KOKORO_SPEED = min(2.0, max(0.5, _env_float("KOKORO_SPEED", 1.15)))
-KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.25)))
-KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _env_float("KOKORO_CLAUSE_PAUSE", 0.10)))
+KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _env_float("KOKORO_SENTENCE_PAUSE", 0.65)))
+KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _env_float("KOKORO_CLAUSE_PAUSE", 0.15)))
 KOKORO_TRIM = os.environ.get("KOKORO_TRIM", "1").strip() != "0"
 
 USE_LAVASR = os.environ.get("USE_LAVASR", "1").strip() != "0"
@@ -142,7 +142,7 @@ LAVASR_INTRA_THREADS = max(1, min(16, _env_int("LAVASR_INTRA_THREADS", 4)))
 LAVASR_INTER_THREADS = max(1, min(8, _env_int("LAVASR_INTER_THREADS", 1)))
 
 VOICE_PITCH_SEMITONES = _env_float("VOICE_PITCH_SEMITONES", -1.0)
-VOICE_TEMPO = min(2.0, max(0.5, _env_float("VOICE_TEMPO", 1.05)))
+VOICE_TEMPO = min(2.0, max(0.5, _env_float("VOICE_TEMPO", 1.00)))
 
 # Spotify Pedalboard vocal mastering controls
 USE_PEDALBOARD = os.environ.get("USE_PEDALBOARD", "1").strip() != "0"
@@ -154,8 +154,8 @@ PEDALBOARD_PRESET = os.environ.get("PEDALBOARD_PRESET", "intimate_2am").strip().
 # 5. PACING, MASTERING, VISUAL STYLE & GOOGLE DRIVE SCENES
 # ============================================================================
 
-STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.25)
-FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.35)
+STANZA_PAUSE_SEC = _env_float("STANZA_PAUSE_SEC", 0.70)
+FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.90)
 VOICE_ROOM = max(0.0, min(0.3, _env_float("VOICE_ROOM", 0.0)))
 
 # Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -28 dB ducked music bed)
@@ -1213,7 +1213,7 @@ def _get_lavasr_enhancer():
 def generate_kokoro_voiceover(phrase_stanzas, phrases):
     """
     Synthesizes per-stanza blended Kokoro-82M speech, restores 48 kHz via LavaSR,
-    applies Rubberband pitch/tempo (-1 st, 1.05x default), and tracks exact timestamps.
+    applies Rubberband pitch/tempo (-1 st, 1.00x default), and tracks exact timestamps.
     """
     from kokoro_onnx import Kokoro
 
@@ -1281,7 +1281,11 @@ def generate_kokoro_voiceover(phrase_stanzas, phrases):
 
         if i < total_phrases - 1:
             next_is_final = (i + 1 == total_phrases - 1)
-            pause_sec = FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
+            ends_sentence = phrase.rstrip().endswith((".", "!", "?"))
+            if ends_sentence:
+                pause_sec = FINAL_STANZA_PAUSE_SEC if next_is_final else STANZA_PAUSE_SEC
+            else:
+                pause_sec = min(STANZA_PAUSE_SEC, 0.28)
             pause_samples = np.zeros(int(round(target_sr * pause_sec)), dtype=np.float32)
             segments.append(pause_samples)
             cumulative_samples += len(pause_samples)
