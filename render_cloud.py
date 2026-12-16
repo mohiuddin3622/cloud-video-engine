@@ -270,7 +270,8 @@ WATERMARK_TEXT = (
     or str(payload.get("watermark") or "").strip()
 )
 BG_ANIMATION = os.environ.get("BG_ANIMATION", "1").strip() != "0"
-BG_MOTION_ZOOM = max(0.0, min(0.05, _env_float("BG_MOTION_ZOOM", 0.030)))
+BG_SLOW_FACTOR = max(1.0, min(3.0, _env_float("BG_SLOW_FACTOR", 1.85)))
+BG_MOTION_ZOOM = max(0.0, min(0.05, _env_float("BG_MOTION_ZOOM", 0.016)))
 LAST_STANZA_SPLIT_OFFSETS = []
 
 # Google Drive / External Per-Line Scene Hosting
@@ -1476,7 +1477,7 @@ def generate_gemini_voiceover(phrase_stanzas, phrases):
             g = math.gcd(int(sr_in), target_sr)
             wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(sr_in) // g).astype(np.float32)
 
-        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=20)
+        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
         stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
         _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
         stanza_arrays.append(wav_np)
@@ -1569,7 +1570,7 @@ def generate_kokoro_voiceover(phrase_stanzas, phrases):
         wav_np = apply_rubberband_pitch_tempo_samples(
             wav_np, target_sr, pitch_st=VOICE_PITCH_SEMITONES, tempo=VOICE_TEMPO
         )
-        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=20)
+        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
 
         stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
         _record_stanza_split(LAST_STANZA_SPLIT_OFFSETS, stanza_raw, wav_np, target_sr)
@@ -2412,23 +2413,24 @@ def build_animated_scene_filter(
     scene_idx=0,
     pts_mult=1.0,
     motion_enabled=True,
-    motion_zoom=0.022,
+    motion_zoom=0.016,
     is_image=False,
 ):
     """
-    Builds per-scene normalization + ultra-slow bidirectional camera breathing/float (`zoompan d=1`)
-    so shots ease gently out and back rather than pushing continuously in one direction.
+    Builds per-scene slow-motion (`setpts` + blended `framerate=fps=30`) and ultra-slow
+    bidirectional camera breathing/float (`zoompan d=1`) so backgrounds never distract.
     """
     pts_prefix = "" if is_image else f"setpts={pts_mult:.4f}*(PTS-STARTPTS),"
+    fps_stage = "framerate=fps=30" if (not is_image and pts_mult > 1.05) else "fps=30"
     if not motion_enabled or motion_zoom <= 0.005:
         return (
-            f"[{input_idx}:v]{pts_prefix}fps=30,"
+            f"[{input_idx}:v]{pts_prefix}{fps_stage},"
             f"scale=1080:1920:force_original_aspect_ratio=increase,"
             f"crop=1080:1920,setsar=1,format=yuv420p,"
             f"trim=duration={seg_dur:.3f},setpts=PTS-STARTPTS[sv{input_idx}]"
         )
 
-    dz = max(0.010, min(0.045, float(motion_zoom)))
+    dz = max(0.008, min(0.045, float(motion_zoom)))
     n_frames = max(15, int(round(seg_dur * 30.0)))
     breathe = f"(0.5*(1-cos(2*PI*on/{n_frames})))"
     sway = f"sin(2*PI*on/{n_frames})"
@@ -2452,7 +2454,7 @@ def build_animated_scene_filter(
         y_expr = f"(ih-ih/zoom)*(0.5-0.14*{sway})"
 
     return (
-        f"[{input_idx}:v]{pts_prefix}fps=30,"
+        f"[{input_idx}:v]{pts_prefix}{fps_stage},"
         f"scale=1620:2880:force_original_aspect_ratio=increase,"
         f"crop=1620:2880,setsar=1,"
         f"trim=duration={seg_dur:.3f},setpts=PTS-STARTPTS,"
@@ -2504,8 +2506,8 @@ def render_ffmpeg(
         seg_dur = max(0.45, round(w_end - w_start, 3))
         is_img = clip_path.lower().endswith(img_exts)
         clip_dur = seg_dur if is_img else get_duration(clip_path)
-        if not is_img and 0.4 < clip_dur < seg_dur:
-            pts_mult = min(1.28, seg_dur / clip_dur)
+        if not is_img and clip_dur > 0.4:
+            pts_mult = max(BG_SLOW_FACTOR, min(2.40, seg_dur / clip_dur)) if clip_dur < seg_dur else BG_SLOW_FACTOR
         else:
             pts_mult = 1.0
         print(
