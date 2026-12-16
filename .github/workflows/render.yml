@@ -10,17 +10,12 @@ on:
         type: string
         default: "af_nicole:0.65,am_adam:0.45"
       pedalboard_preset:
-        description: "Spotify Pedalboard vocal mastering (intimate_2am = warm close-mic 2 AM confession per pitch)"
+        description: "Spotify Pedalboard vocal mastering (nicole_adam_midnight = custom 48 kHz midnight rack)"
         type: choice
         options:
-          - "intimate_2am"
-          - "natural_story"
-          - "warm_baritone"
-          - "calm_whisper"
-          - "warm_calm"
-          - "whisper_intimate"
-          - "warm_broadcast"
-        default: "intimate_2am"
+          - "nicole_adam_midnight"
+          - "none"
+        default: "nicole_adam_midnight"
       caption_style:
         description: "Visual/caption preset (whisprs = centered active handwritten lines + warm film look)"
         type: choice
@@ -42,9 +37,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
 
-    # Shared across steps. Automated runs use Kokoro-82M blend + LavaSR 48 kHz + Intimate 2 AM rack.
+    # Shared across steps. Automated runs use Kokoro-82M blend + LavaSR 48 kHz + Nicole Adam Midnight rack.
     env:
-      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'intimate_2am' }}
+      PEDALBOARD_PRESET: ${{ inputs.pedalboard_preset || 'nicole_adam_midnight' }}
       CAPTION_STYLE: ${{ inputs.caption_style || 'whisprs' }}
       GITHUB_RUN_NUMBER: ${{ github.run_number }}
       GITHUB_RUN_ID: ${{ github.run_id }}
@@ -183,24 +178,30 @@ jobs:
           HF_HOME: ~/.cache/huggingface
           HF_HUB_DISABLE_TELEMETRY: "1"
 
-          # KOKORO-82M + LAVASR + INTIMATE 2 AM STUDIO CONFIGURATION
+          # KOKORO-82M + LAVASR + NICOLE ADAM MIDNIGHT AUDIO SYSTEM
           KOKORO_BLEND: ${{ inputs.kokoro_blend || 'af_nicole:0.65,am_adam:0.45' }}
           KOKORO_LANG: "en-us"
-          KOKORO_SPEED: "1.15"
+          KOKORO_SPEED: "1.3"
           KOKORO_SENTENCE_PAUSE: "0.65"
           KOKORO_CLAUSE_PAUSE: "0.15"
           KOKORO_TRIM: "1"
           USE_LAVASR: "1"
-          LAVASR_KEEP_24K: "1"
+          LAVASR_KEEP_24K: "0"
           LAVASR_DENOISE: "0"
           LAVASR_CUTOFF: "4000"
           LAVASR_TRANSITION_BINS: "256"
           LAVASR_INTRA_THREADS: "4"
           LAVASR_INTER_THREADS: "1"
           VOICE_PITCH_SEMITONES: "-1.0"
-          VOICE_TEMPO: "1.00"
+          VOICE_TEMPO: "1.05"
+          VOICE_TRIM_START_SEC: "0"
+          VOICE_TRIM_END_SEC: "0"
+          VOICE_STRIP_SILENCE: "0"
+          VOICE_SILENCE_DB: "-42"
+          VOICE_FADE_IN_MS: "0"
+          VOICE_FADE_OUT_MS: "0"
 
-          # PACING, MOTION & -28 DB DUCKED MUSIC MIX (Kokoro Studio PDF Settings)
+          # PACING, MOTION & -24 DB DUCKED MUSIC MIX
           VO_START_DELAY: "0.40"
           STANZA_PAUSE_SEC: "0.70"
           FINAL_PAUSE_SEC: "0.90"
@@ -209,10 +210,10 @@ jobs:
           BG_ANIMATION: "1"
           BG_MOTION_ZOOM: "0.030"
           VOICE_ROOM: "0.0"
+          VOICE_ROOM_SIZE: "0.15"
           MUSIC_TRACK: "01_forest_mist_whispers.mp3"
-          MUSIC_GAIN_DB: "-28.0"
+          MUSIC_GAIN_DB: "-24.0"
           MUSIC_DUCKING: "1"
-          PIANO_VOLUME: "0.28"
           ASMR_VOLUME: "0.0"
 
           # SPOTIFY PEDALBOARD MASTERING (PEDALBOARD_PRESET inherited from job env above)
