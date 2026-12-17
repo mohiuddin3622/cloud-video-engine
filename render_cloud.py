@@ -192,22 +192,23 @@ GEMINI_TTS_STYLE = (
     str(
         _tts_payload.get("style")
         if "style" in _tts_payload
-        else (payload.get("gemini_tts_style") if "gemini_tts_style" in payload else os.environ.get("GEMINI_TTS_STYLE", "calm, warm, unhurried midnight storytelling"))
+        else (payload.get("gemini_tts_style") if "gemini_tts_style" in payload else os.environ.get("GEMINI_TTS_STYLE", "calm, warm midnight whisper"))
     )
     .strip()
 )
-GEMINI_TTS_TIMEOUT = max(10, _cfg_int(_tts_payload, "timeout", "GEMINI_TTS_TIMEOUT", 45))
-GEMINI_TTS_MAX_RETRIES = max(0, min(5, _cfg_int(_tts_payload, "max_retries", "GEMINI_TTS_MAX_RETRIES", 2)))
+GEMINI_TTS_TIMEOUT = max(15, _cfg_int(_tts_payload, "timeout", "GEMINI_TTS_TIMEOUT", 60))
+GEMINI_TTS_MAX_RETRIES = max(0, min(5, _cfg_int(_tts_payload, "max_retries", "GEMINI_TTS_MAX_RETRIES", 1)))
+GEMINI_SINGLE_CALL = _cfg_bool(_tts_payload, "single_call", "GEMINI_SINGLE_CALL", True)
 GEMINI_TTS_DELAY = max(0.0, min(5.0, _cfg_float(_tts_payload, "delay_sec", "GEMINI_TTS_DELAY", 0.25)))
 GEMINI_USE_LAVASR = _cfg_bool(_tts_payload, "use_lavasr", "GEMINI_USE_LAVASR", False)
 
-# Kokoro-82M + LavaSR Nicole-Adam Midnight Studio configuration (Secondary fallback)
+# Kokoro-82M + LavaSR Nicole-George Midnight Studio configuration (Secondary fallback)
 KOKORO_BLEND = (
     _coerce_blend_spec(payload.get("kokoro_blend"))
-    or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,am_adam:0.45").strip()
+    or os.environ.get("KOKORO_BLEND", "af_nicole:0.65,bm_george:0.45").strip()
 )
 KOKORO_LANG = str(payload.get("lang") or os.environ.get("KOKORO_LANG", "en-us")).strip()
-KOKORO_SPEED = min(2.0, max(0.5, _cfg_float(payload, "speed", "KOKORO_SPEED", 1.3)))
+KOKORO_SPEED = min(2.0, max(0.5, _cfg_float(payload, "speed", "KOKORO_SPEED", 1.15)))
 KOKORO_SENTENCE_PAUSE = max(0.0, min(3.0, _cfg_float(payload, "sentence_pause", "KOKORO_SENTENCE_PAUSE", 0.65)))
 KOKORO_CLAUSE_PAUSE = max(0.0, min(2.0, _cfg_float(payload, "clause_pause", "KOKORO_CLAUSE_PAUSE", 0.15)))
 KOKORO_TRIM = _cfg_bool(payload, "trim", "KOKORO_TRIM", True)
@@ -220,8 +221,8 @@ LAVASR_TRANSITION_BINS = max(16, min(1024, _cfg_int(_lavasr_payload, "transition
 LAVASR_INTRA_THREADS = max(1, min(16, _env_int("LAVASR_INTRA_THREADS", 4)))
 LAVASR_INTER_THREADS = max(1, min(8, _env_int("LAVASR_INTER_THREADS", 1)))
 
-VOICE_PITCH_SEMITONES = _cfg_float(_master_payload, "pitch_semitones", "VOICE_PITCH_SEMITONES", -1.0)
-VOICE_TEMPO = min(2.0, max(0.5, _cfg_float(_master_payload, "tempo", "VOICE_TEMPO", 1.05)))
+VOICE_PITCH_SEMITONES = _cfg_float(_master_payload, "pitch_semitones", "VOICE_PITCH_SEMITONES", -0.5)
+VOICE_TEMPO = min(2.0, max(0.5, _cfg_float(_master_payload, "tempo", "VOICE_TEMPO", 1.0)))
 
 # Spotify Pedalboard vocal mastering & pre-edit controls ("nicole_adam_midnight" default)
 USE_PEDALBOARD = _cfg_bool(_master_payload, "enable_mastering", "USE_PEDALBOARD", True)
@@ -1147,7 +1148,7 @@ def ensure_kokoro_models():
 
 
 def parse_kokoro_blend_spec(spec, kokoro):
-    """Parses 'af_nicole:0.65,am_adam:0.45' or JSON blend list and returns normalized Kokoro voice tensor."""
+    """Parses 'af_nicole:0.65,bm_george:0.45' or JSON blend list and returns normalized Kokoro voice tensor."""
     available = set(kokoro.get_voices())
     if isinstance(spec, (list, dict)):
         spec = _coerce_blend_spec(spec)
@@ -1160,7 +1161,7 @@ def parse_kokoro_blend_spec(spec, kokoro):
         else:
             entries.append((part.strip(), 1.0))
     if not entries:
-        entries = [("af_nicole", 0.65), ("am_adam", 0.45)]
+        entries = [("af_nicole", 0.65), ("bm_george", 0.45)]
     for name, w in entries:
         if name not in available:
             raise ValueError(f"Unknown Kokoro voice '{name}'.")
@@ -1368,23 +1369,38 @@ def _decode_gemini_audio(audio_b64, mime_type="audio/wav"):
     return np.asarray(wav_np, dtype=np.float32).ravel(), int(sr)
 
 
-def _call_gemini_tts_phrase(api_key, phrase, voice_name):
-    """Calls Gemini 3.8 Flash TTS (v1beta/interactions) with retry/backoff for a single stanza."""
-    content_item = {"type": "text", "text": phrase}
+def _call_gemini_tts_phrase(api_key, text, voice_name, allow_voice_lookup=True):
+    """
+    Calls Gemini 3.8 Flash TTS (v1beta/interactions) once cleanly (`store: False`).
+    Only falls back to GET /v1beta/voices if the direct voice name is rejected (HTTP 400).
+    """
+    content_item = {"type": "text", "text": text}
     if GEMINI_TTS_STYLE:
         content_item["annotations"] = [{"type": "speech_metadata", "style": GEMINI_TTS_STYLE}]
 
     url = "https://generativelanguage.googleapis.com/v1beta/interactions"
-    candidate_voices = [voice_name]
-    if voice_name and voice_name[0].islower() and not voice_name.startswith(("voice_", "voicekey_")):
-        titled = voice_name.title()
-        if titled != voice_name:
-            candidate_voices.append(titled)
+    candidate_voices = []
+    if voice_name:
+        if voice_name[0].islower() and not voice_name.startswith(("voice_", "voicekey_")) and "_" not in voice_name:
+            candidate_voices.append(voice_name.title())
+            candidate_voices.append(voice_name)
+        else:
+            candidate_voices.append(voice_name)
+    else:
+        candidate_voices.append("Riko")
 
     last_err = None
-    for v_cand in candidate_voices:
+    tried = set()
+    idx = 0
+    while idx < len(candidate_voices):
+        v_cand = candidate_voices[idx]
+        idx += 1
+        if v_cand in tried:
+            continue
+        tried.add(v_cand)
         payload_body = {
             "model": GEMINI_TTS_MODEL,
+            "store": False,
             "input": [{"type": "user_input", "content": [content_item]}],
             "response_format": {"type": "audio"},
             "generation_config": {"speech_config": [{"voice": v_cand}]},
@@ -1420,7 +1436,8 @@ def _call_gemini_tts_phrase(api_key, phrase, voice_name):
                 wav_np, sr = _decode_gemini_audio(audio_part["data"], audio_part.get("mime_type", "audio/wav"))
                 if len(wav_np) < int(sr * 0.12) or float(np.max(np.abs(wav_np))) < 1e-4:
                     raise RuntimeError("Gemini TTS returned silent or truncated audio.")
-                return wav_np, sr, v_cand
+                usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+                return wav_np, sr, v_cand, usage
 
             err_body = resp.text[:300]
             last_err = RuntimeError(f"HTTP {resp.status_code}: {err_body}")
@@ -1430,18 +1447,184 @@ def _call_gemini_tts_phrase(api_key, phrase, voice_name):
                 print(f"Gemini TTS HTTP {resp.status_code}; retrying in {wait_s:.1f}s...")
                 time.sleep(wait_s)
                 continue
-            if resp.status_code == 400 and v_cand != candidate_voices[-1] and "voice" in err_body.lower():
-                print(f"Gemini voice '{v_cand}' rejected; retrying as '{candidate_voices[-1]}'...")
+            if resp.status_code == 400 and "voice" in err_body.lower():
+                if allow_voice_lookup and idx >= len(candidate_voices):
+                    resolved = _resolve_gemini_voice(api_key, voice_name)
+                    if resolved and resolved not in tried:
+                        candidate_voices.append(resolved)
+                print(f"Gemini voice '{v_cand}' rejected; trying fallback candidate...")
                 break
             raise last_err
 
     raise last_err or RuntimeError("Gemini TTS synthesis failed.")
 
 
+def _trim_silence_with_margin(wav_np, sr, pre_ms=35, post_ms=45, thresh_floor=0.004):
+    """Trims leading/trailing silence while keeping a gentle breath margin so words aren't clipped."""
+    arr = np.asarray(wav_np, dtype=np.float32).ravel()
+    if len(arr) < int(sr * 0.10):
+        return arr
+    peak = float(np.max(np.abs(arr)))
+    if peak < 1e-5:
+        return arr
+    thr = max(thresh_floor, peak * 0.025)
+    nz = np.flatnonzero(np.abs(arr) >= thr)
+    if len(nz) == 0:
+        return arr
+    s_idx = max(0, int(nz[0]) - int(sr * pre_ms / 1000.0))
+    e_idx = min(len(arr), int(nz[-1]) + 1 + int(sr * post_ms / 1000.0))
+    return arr[s_idx:e_idx]
+
+
+def _split_single_gemini_audio(wav_np, sr, phrases):
+    """
+    Splits a single full-Reel Gemini TTS waveform into per-stanza clips by aligning
+    detected silent `<long pause>` intervals to stanza character proportions via DP.
+    """
+    n_phrases = len(phrases)
+    full = _trim_silence_with_margin(wav_np, sr, pre_ms=35, post_ms=45)
+    if n_phrases <= 1:
+        return [full]
+
+    total_len = len(full)
+    total_dur = total_len / float(sr)
+    win = max(64, int(round(sr * 0.030)))
+    hop = max(32, int(round(sr * 0.010)))
+    if total_len <= win + hop:
+        return [full]
+
+    starts = np.arange(0, total_len - win + 1, hop)
+    env = np.array(
+        [float(np.sqrt(np.mean(full[s : s + win] ** 2) + 1e-12)) for s in starts],
+        dtype=np.float32,
+    )
+    active = env[env > 0.012]
+    med_active = float(np.median(active)) if len(active) else float(np.median(env))
+    sil_thr = max(0.007, min(0.022, med_active * 0.09))
+
+    # Extract contiguous silent pause candidates [(mid_t, dur_s, min_rms), ...]
+    cands = []
+    in_sil = False
+    sil_start = 0
+    for idx_e, val in enumerate(env):
+        if val < sil_thr and not in_sil:
+            in_sil = True
+            sil_start = idx_e
+        elif val >= sil_thr and in_sil:
+            in_sil = False
+            if idx_e > sil_start:
+                t0 = (starts[sil_start] + win // 2) / float(sr)
+                t1 = (starts[idx_e - 1] + win // 2) / float(sr)
+                dur = max(hop / float(sr), t1 - t0)
+                if dur >= 0.07 and 0.35 <= (t0 + t1) * 0.5 <= total_dur - 0.35:
+                    min_r = float(np.min(env[sil_start:idx_e]))
+                    cands.append(((t0 + t1) * 0.5, dur, min_r))
+
+    weights = [
+        max(8, len(p)) + (8 if p.rstrip().endswith((".", "!", "?")) else 0)
+        for p in phrases
+    ]
+    w_total = float(sum(weights))
+    seg_fracs = [w / w_total for w in weights]
+    cum_fracs = [sum(weights[: k + 1]) / w_total for k in range(n_phrases - 1)]
+
+    # Supplement with local minimum-RMS valleys if fewer pauses were found than needed splits
+    if len(cands) < n_phrases - 1:
+        used_t = [c[0] for c in cands]
+        for cf in cum_fracs:
+            tc = cf * total_dur
+            lo = max(0.35, tc - 0.20 * total_dur)
+            hi = min(total_dur - 0.35, tc + 0.20 * total_dur)
+            mask = (starts / float(sr) >= lo) & (starts / float(sr) <= hi)
+            if np.any(mask):
+                sub_idx = np.flatnonzero(mask)
+                best_i = sub_idx[int(np.argmin(env[sub_idx]))]
+                t_val = (starts[best_i] + win // 2) / float(sr)
+                if all(abs(t_val - ut) > 0.20 for ut in used_t):
+                    cands.append((t_val, 0.08, float(env[best_i])))
+                    used_t.append(t_val)
+        cands.sort(key=lambda c: c[0])
+
+    n_cuts = n_phrases - 1
+    chosen_cuts = None
+    if len(cands) >= n_cuts:
+        m = len(cands)
+        INF = 1e12
+        dp = np.full((n_cuts, m), INF, dtype=np.float64)
+        parent = np.full((n_cuts, m), -1, dtype=np.int32)
+
+        min_seg_0 = max(0.35, 0.30 * seg_fracs[0] * total_dur)
+        for j, (t_j, dur_j, min_r_j) in enumerate(cands):
+            if t_j < min_seg_0:
+                continue
+            global_err = abs((t_j / total_dur) - cum_fracs[0])
+            seg_err = abs((t_j / total_dur) - seg_fracs[0])
+            pause_bonus = -0.85 * min(dur_j, 1.2)
+            rms_pen = 0.35 * (min_r_j / max(med_active, 1e-4))
+            dp[0, j] = 2.5 * global_err + 3.0 * seg_err + pause_bonus + rms_pen
+
+        for k in range(1, n_cuts):
+            min_seg_k = max(0.35, 0.30 * seg_fracs[k] * total_dur)
+            for j, (t_j, dur_j, min_r_j) in enumerate(cands):
+                global_err = abs((t_j / total_dur) - cum_fracs[k])
+                pause_bonus = -0.85 * min(dur_j, 1.2)
+                rms_pen = 0.35 * (min_r_j / max(med_active, 1e-4))
+                best_val = INF
+                best_prev = -1
+                for i_p in range(j):
+                    if dp[k - 1, i_p] >= INF * 0.5:
+                        continue
+                    dt = t_j - cands[i_p][0]
+                    if dt < min_seg_k:
+                        continue
+                    seg_err = abs((dt / total_dur) - seg_fracs[k])
+                    cand_cost = dp[k - 1, i_p] + 2.5 * global_err + 3.0 * seg_err + pause_bonus + rms_pen
+                    if cand_cost < best_val:
+                        best_val = cand_cost
+                        best_prev = i_p
+                dp[k, j] = best_val
+                parent[k, j] = best_prev
+
+        min_tail = max(0.35, 0.30 * seg_fracs[-1] * total_dur)
+        best_last_cost = INF
+        best_last_j = -1
+        for j in range(m):
+            if dp[n_cuts - 1, j] >= INF * 0.5:
+                continue
+            rem = total_dur - cands[j][0]
+            if rem < min_tail:
+                continue
+            tail_err = abs((rem / total_dur) - seg_fracs[-1])
+            tot_cost = dp[n_cuts - 1, j] + 3.0 * tail_err
+            if tot_cost < best_last_cost:
+                best_last_cost = tot_cost
+                best_last_j = j
+
+        if best_last_j >= 0:
+            idxs = [best_last_j]
+            cur = best_last_j
+            for k in range(n_cuts - 1, 0, -1):
+                cur = int(parent[k, cur])
+                idxs.append(cur)
+            idxs.reverse()
+            chosen_cuts = [cands[idx][0] for idx in idxs]
+
+    if not chosen_cuts or len(chosen_cuts) != n_cuts:
+        chosen_cuts = [cf * total_dur for cf in cum_fracs]
+
+    bounds = [0] + [int(round(t * sr)) for t in chosen_cuts] + [total_len]
+    segments = []
+    for k in range(n_phrases):
+        seg = _trim_silence_with_margin(full[bounds[k] : bounds[k + 1]], sr, pre_ms=35, post_ms=45)
+        segments.append(seg)
+    return segments
+
+
 def generate_gemini_voiceover(phrase_stanzas, phrases):
     """
     Primary TTS engine: Gemini 3.8 Flash TTS (v1beta/interactions).
-    Synthesizes all stanzas in memory first so any API failure triggers clean full-Reel fallback to Kokoro.
+    Uses ONE single API request per video (`GEMINI_SINGLE_CALL=1` default) with inline `<long pause>`
+    markers and silence-valley splitting so per-line video scenes & captions stay in exact sync.
     """
     global LAST_STANZA_SPLIT_OFFSETS
     if not GEMINI_API_KEY:
@@ -1449,38 +1632,61 @@ def generate_gemini_voiceover(phrase_stanzas, phrases):
 
     from scipy import signal as scipy_signal
 
-    resolved_voice = _resolve_gemini_voice(GEMINI_API_KEY, GEMINI_TTS_VOICE)
-    print(
-        f"Gemini Primary TTS -> model={GEMINI_TTS_MODEL} | voice={resolved_voice} | "
-        f"style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR}"
-    )
-
     lava_runner, lava_backend = _get_lavasr_enhancer() if (GEMINI_USE_LAVASR and USE_LAVASR) else (None, "off")
     target_sr = 48000
+    total_phrases = len(phrases)
     stanza_arrays = []
     stanza_splits = []
-    total_phrases = len(phrases)
 
-    for i, phrase in enumerate(phrases):
-        if i > 0 and GEMINI_TTS_DELAY > 0:
-            time.sleep(GEMINI_TTS_DELAY)
-
-        wav_np, sr_in, used_v = _call_gemini_tts_phrase(GEMINI_API_KEY, phrase, resolved_voice)
-        resolved_voice = used_v
-
+    if GEMINI_SINGLE_CALL:
+        combined_text = "\n\n<long pause>\n\n".join(phrases)
+        full_wav, sr_in, used_v, usage = _call_gemini_tts_phrase(
+            GEMINI_API_KEY, combined_text, GEMINI_TTS_VOICE, allow_voice_lookup=True
+        )
+        print(
+            f"Gemini Primary TTS -> 1 API call | model={GEMINI_TTS_MODEL} | voice={used_v} | "
+            f"style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR} | usage={usage or {}}"
+        )
         if lava_runner is not None:
-            wav_np, out_sr = lava_runner(wav_np, sr_in)
+            full_wav, out_sr = lava_runner(full_wav, sr_in)
             if int(out_sr) != target_sr:
                 g = math.gcd(int(out_sr), target_sr)
-                wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(out_sr) // g).astype(np.float32)
+                full_wav = scipy_signal.resample_poly(full_wav, target_sr // g, int(out_sr) // g).astype(np.float32)
         elif int(sr_in) != target_sr:
             g = math.gcd(int(sr_in), target_sr)
-            wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(sr_in) // g).astype(np.float32)
+            full_wav = scipy_signal.resample_poly(full_wav, target_sr // g, int(sr_in) // g).astype(np.float32)
 
-        wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
-        stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
-        _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
-        stanza_arrays.append(wav_np)
+        raw_parts = _split_single_gemini_audio(full_wav, target_sr, phrases)
+        for i, wav_np in enumerate(raw_parts):
+            wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
+            stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrases[i]
+            _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
+            stanza_arrays.append(wav_np)
+    else:
+        print(
+            f"Gemini Primary TTS (per-stanza mode) -> model={GEMINI_TTS_MODEL} | voice={GEMINI_TTS_VOICE} | "
+            f"style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR}"
+        )
+        active_voice = GEMINI_TTS_VOICE
+        for i, phrase in enumerate(phrases):
+            if i > 0 and GEMINI_TTS_DELAY > 0:
+                time.sleep(GEMINI_TTS_DELAY)
+            wav_np, sr_in, used_v, _ = _call_gemini_tts_phrase(
+                GEMINI_API_KEY, phrase, active_voice, allow_voice_lookup=(i == 0)
+            )
+            active_voice = used_v
+            if lava_runner is not None:
+                wav_np, out_sr = lava_runner(wav_np, sr_in)
+                if int(out_sr) != target_sr:
+                    g = math.gcd(int(out_sr), target_sr)
+                    wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(out_sr) // g).astype(np.float32)
+            elif int(sr_in) != target_sr:
+                g = math.gcd(int(sr_in), target_sr)
+                wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(sr_in) // g).astype(np.float32)
+            wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
+            stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
+            _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
+            stanza_arrays.append(wav_np)
 
     segments = []
     cumulative_samples = 0
@@ -1512,7 +1718,7 @@ def generate_gemini_voiceover(phrase_stanzas, phrases):
 def generate_kokoro_voiceover(phrase_stanzas, phrases):
     """
     Synthesizes per-stanza blended Kokoro-82M speech, restores 48 kHz via LavaSR,
-    applies Rubberband pitch/tempo (-1 st, 1.05x default), and tracks exact timestamps.
+    applies Rubberband pitch/tempo (-0.5 st, 1.0x default), and tracks exact timestamps.
     """
     from kokoro_onnx import Kokoro
 
@@ -2335,9 +2541,11 @@ def fetch_relaxing_piano(target_duration):
     custom_tracks = music_folder_tracks or root_tracks
     if custom_tracks:
         if MUSIC_TRACK and MUSIC_TRACK.lower() not in ("rotate", "random"):
-            target_m = MUSIC_TRACK.lower()
+            target_norm = MUSIC_TRACK.strip().replace("\\", "/").lower()
+            target_base = target_norm.rsplit("/", 1)[-1]
             for tr in custom_tracks:
-                if os.path.basename(tr).lower() == target_m or tr.lower() == target_m:
+                tr_norm = tr.replace("\\", "/").lower()
+                if os.path.basename(tr_norm) == target_base or tr_norm == target_norm:
                     print(f"Music pool ({len(custom_tracks)} tracks): pinned '{tr}'")
                     return tr
         r_num = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
