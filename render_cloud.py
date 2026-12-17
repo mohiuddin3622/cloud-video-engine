@@ -250,16 +250,16 @@ FINAL_STANZA_PAUSE_SEC = _env_float("FINAL_PAUSE_SEC", 0.90)
 VOICE_ROOM = max(0.0, min(0.6, _cfg_float(_master_payload, "room_wet", "VOICE_ROOM", 0.0)))
 VOICE_ROOM_SIZE = max(0.0, min(1.0, _cfg_float(_master_payload, "room_size", "VOICE_ROOM_SIZE", 0.15)))
 
-# Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -24 dB ducked music bed)
+# Studio Video & Audio Mix Timing (0.4s pre-roll + 1.2s tail pad + -21 dB ducked music bed)
 VO_START_DELAY = max(0.0, _cfg_float(_master_payload, "pre_roll_sec", "VO_START_DELAY", 0.40))
 EXTRA_TAIL_SECONDS = max(0.0, _cfg_float(_master_payload, "tail_pad_sec", "EXTRA_TAIL_SECONDS", 1.20))
 AUDIO_FADE_DURATION = _env_float("AUDIO_FADE_DURATION", 1.50)
 VIDEO_FADE_DURATION = _env_float("VIDEO_FADE_DURATION", 0.35)
 MUSIC_TRACK = (
     str(payload.get("music_track") or _master_payload.get("music_id") or "").strip()
-    or os.environ.get("MUSIC_TRACK", "01_forest_mist_whispers.mp3").strip()
+    or os.environ.get("MUSIC_TRACK", "rotate").strip()
 )
-MUSIC_GAIN_DB = _cfg_float(_master_payload, "music_gain_db", "MUSIC_GAIN_DB", -24.0)
+MUSIC_GAIN_DB = _cfg_float(_master_payload, "music_gain_db", "MUSIC_GAIN_DB", -21.0)
 MUSIC_DUCKING = _cfg_bool(_master_payload, "music_ducking", "MUSIC_DUCKING", True)
 ASMR_VOLUME = max(0.0, min(0.3, _env_float("ASMR_VOLUME", 0.0)))
 
@@ -853,6 +853,33 @@ def get_duration(filename):
         return float(subprocess.check_output(cmd).decode().strip())
     except Exception:
         return 10.0
+
+
+def detect_music_active_start(audio_path, max_scan_sec=8.0, noise_db=-42.0):
+    """Detects leading silence at file start so ambient music fades in immediately."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-hide_banner", "-i", audio_path,
+                "-t", f"{float(max_scan_sec):.1f}",
+                "-af", f"silencedetect=noise={float(noise_db):.0f}dB:d=0.10",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        starts = []
+        for ln in (proc.stderr or "").splitlines():
+            if "silence_start:" in ln:
+                val = float(ln.split("silence_start:")[-1].strip().split()[0])
+                starts.append(val)
+            elif "silence_end:" in ln and starts and starts[-1] <= 0.15:
+                end_val = float(ln.split("silence_end:")[-1].split("|")[0].strip())
+                return max(0.0, min(end_val, 6.0))
+    except Exception:
+        pass
+    return 0.0
 
 
 def apply_edge_fade(samples, sr=24000, fade_ms=25):
@@ -2550,7 +2577,12 @@ def fetch_relaxing_piano(target_duration):
     ]
     custom_tracks = music_folder_tracks or root_tracks
     if custom_tracks:
-        if MUSIC_TRACK and MUSIC_TRACK.lower() not in ("rotate", "random"):
+        track_mode = (MUSIC_TRACK or "rotate").strip().lower()
+        if track_mode == "random":
+            chosen_custom = random.choice(custom_tracks)
+            print(f"Music pool ({len(custom_tracks)} tracks, random): selected '{chosen_custom}'")
+            return chosen_custom
+        if track_mode != "rotate":
             target_norm = MUSIC_TRACK.strip().replace("\\", "/").lower()
             target_base = target_norm.rsplit("/", 1)[-1]
             for tr in custom_tracks:
@@ -2753,14 +2785,12 @@ def render_ffmpeg(
     adelay_ms = int(VO_START_DELAY * 1000)
 
     piano_duration = get_duration(piano_file)
-    if MUSIC_TRACK and MUSIC_TRACK.lower() not in ("rotate", "random"):
-        piano_start = 0.0
+    lead_skip = min(detect_music_active_start(piano_file), max(0.0, piano_duration - 5.0))
+    if (MUSIC_TRACK or "rotate").strip().lower() == "random" and piano_duration > total_duration + lead_skip + 4:
+        piano_start = random.uniform(lead_skip, piano_duration - total_duration - 2.0)
     else:
-        piano_start = (
-            random.uniform(0, piano_duration - total_duration - 1)
-            if piano_duration > total_duration + 4
-            else 0
-        )
+        piano_start = lead_skip
+    print(f"Music bed: '{piano_file}' | start={piano_start:.2f}s (lead_skip={lead_skip:.2f}s) | gain={MUSIC_GAIN_DB:+.1f} dB")
 
     drawtext_chain = []
     for item in line_items:
@@ -2894,7 +2924,7 @@ def render_ffmpeg(
     voice_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
     mix_sr = 48000 if USE_LAVASR else 44100
 
-    # Studio Audio Mix: Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -24 dB ducked music bed
+    # Studio Audio Mix: Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -21 dB ducked music bed
     duck_chain = (
         f"[piano_eq][voice_sc]sidechaincompress=threshold=0.015:ratio=4.5:attack=40:release=350[piano_ducked];"
         if MUSIC_DUCKING
