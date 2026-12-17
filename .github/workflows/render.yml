@@ -17,9 +17,9 @@ on:
         type: string
         default: "riko"
       kokoro_blend:
-        description: "Secondary fallback Kokoro-82M voice blend weights (e.g. af_nicole:0.65,am_adam:0.45)"
+        description: "Secondary fallback Kokoro-82M voice blend weights (e.g. af_nicole:0.65,bm_george:0.45)"
         type: string
-        default: "af_nicole:0.65,am_adam:0.45"
+        default: "af_nicole:0.65,bm_george:0.45"
       pedalboard_preset:
         description: "Spotify Pedalboard vocal mastering (nicole_adam_midnight = custom 48 kHz midnight rack)"
         type: choice
@@ -190,20 +190,21 @@ jobs:
           HF_HOME: ~/.cache/huggingface
           HF_HUB_DISABLE_TELEMETRY: "1"
 
-          # PRIMARY TTS: GEMINI 3.8 FLASH TTS (v1beta Interactions API)
+          # PRIMARY TTS: GEMINI 3.8 FLASH TTS (1 API call per video, v1beta Interactions API)
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_TTS_MODEL: "gemini-3.8-flash-tts"
           GEMINI_TTS_VOICE: ${{ inputs.gemini_voice || 'riko' }}
-          GEMINI_TTS_STYLE: "calm, warm, unhurried midnight storytelling"
-          GEMINI_TTS_TIMEOUT: "45"
-          GEMINI_TTS_MAX_RETRIES: "2"
+          GEMINI_TTS_STYLE: "calm, warm midnight whisper"
+          GEMINI_SINGLE_CALL: "1"
+          GEMINI_TTS_TIMEOUT: "60"
+          GEMINI_TTS_MAX_RETRIES: "1"
           GEMINI_TTS_DELAY: "0.25"
           GEMINI_USE_LAVASR: "0"
 
-          # SECONDARY FALLBACK: KOKORO-82M + LAVASR + NICOLE ADAM MIDNIGHT AUDIO SYSTEM
-          KOKORO_BLEND: ${{ inputs.kokoro_blend || 'af_nicole:0.65,am_adam:0.45' }}
+          # SECONDARY FALLBACK: KOKORO-82M + LAVASR + MIDNIGHT AUDIO SYSTEM
+          KOKORO_BLEND: ${{ inputs.kokoro_blend || 'af_nicole:0.65,bm_george:0.45' }}
           KOKORO_LANG: "en-us"
-          KOKORO_SPEED: "1.3"
+          KOKORO_SPEED: "1.15"
           KOKORO_SENTENCE_PAUSE: "0.65"
           KOKORO_CLAUSE_PAUSE: "0.15"
           KOKORO_TRIM: "1"
@@ -214,8 +215,8 @@ jobs:
           LAVASR_TRANSITION_BINS: "256"
           LAVASR_INTRA_THREADS: "4"
           LAVASR_INTER_THREADS: "1"
-          VOICE_PITCH_SEMITONES: "-1.0"
-          VOICE_TEMPO: "1.05"
+          VOICE_PITCH_SEMITONES: "-0.5"
+          VOICE_TEMPO: "1.0"
           VOICE_TRIM_START_SEC: "0"
           VOICE_TRIM_END_SEC: "0"
           VOICE_STRIP_SILENCE: "0"
