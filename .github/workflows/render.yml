@@ -39,6 +39,10 @@ on:
         description: "Optional centered bottom handle watermark (e.g. @YourHandle); blank = none"
         type: string
         default: ""
+      music_track:
+        description: "Music selector ('rotate' = systematic pool rotation across runs, 'random', or exact filename)"
+        type: string
+        default: "rotate"
 
 permissions:
   contents: write
@@ -225,7 +229,7 @@ jobs:
           VOICE_FADE_IN_MS: "0"
           VOICE_FADE_OUT_MS: "0"
 
-          # PACING, MOTION & -24 DB DUCKED MUSIC MIX
+          # PACING, MOTION & -21 DB DUCKED SYSTEMATIC MUSIC MIX
           VO_START_DELAY: "0.40"
           STANZA_PAUSE_SEC: "0.70"
           FINAL_PAUSE_SEC: "0.90"
@@ -236,8 +240,8 @@ jobs:
           BG_MOTION_ZOOM: "0.016"
           VOICE_ROOM: "0.0"
           VOICE_ROOM_SIZE: "0.15"
-          MUSIC_TRACK: "01_forest_mist_whispers.mp3"
-          MUSIC_GAIN_DB: "-24.0"
+          MUSIC_TRACK: ${{ inputs.music_track || 'rotate' }}
+          MUSIC_GAIN_DB: "-21.0"
           MUSIC_DUCKING: "1"
           ASMR_VOLUME: "0.0"
 
