@@ -188,6 +188,8 @@ GEMINI_TTS_VOICE = (
     str(_tts_payload.get("voice") or payload.get("gemini_voice") or os.environ.get("GEMINI_TTS_VOICE", "riko"))
     .strip()
 )
+_gem_speed_fallback = _cfg_float(payload, "gemini_speed", "GEMINI_TTS_SPEED", 1.1)
+GEMINI_TTS_SPEED = min(2.0, max(0.5, _cfg_float(_tts_payload, "speed", "GEMINI_TTS_SPEED", _gem_speed_fallback)))
 GEMINI_TTS_STYLE = (
     str(
         _tts_payload.get("style")
@@ -1620,6 +1622,17 @@ def _split_single_gemini_audio(wav_np, sr, phrases):
     return segments
 
 
+def _finalize_gemini_stanza(wav_np, stanza_raw, target_sr, stanza_splits):
+    """Applies configured pitch-preserved Gemini speed (GEMINI_TTS_SPEED), soft edge fade, and split tracking."""
+    if abs(GEMINI_TTS_SPEED - 1.0) > 0.01:
+        wav_np = apply_rubberband_pitch_tempo_samples(
+            wav_np, target_sr, pitch_st=0.0, tempo=GEMINI_TTS_SPEED
+        )
+    wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
+    _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
+    return wav_np
+
+
 def generate_gemini_voiceover(phrase_stanzas, phrases):
     """
     Primary TTS engine: Gemini 3.8 Flash TTS (v1beta/interactions).
@@ -1645,7 +1658,8 @@ def generate_gemini_voiceover(phrase_stanzas, phrases):
         )
         print(
             f"Gemini Primary TTS -> 1 API call | model={GEMINI_TTS_MODEL} | voice={used_v} | "
-            f"style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR} | usage={usage or {}}"
+            f"speed={GEMINI_TTS_SPEED:.2f}x | style='{GEMINI_TTS_STYLE or 'default'}' | "
+            f"lavasr={GEMINI_USE_LAVASR} | usage={usage or {}}"
         )
         if lava_runner is not None:
             full_wav, out_sr = lava_runner(full_wav, sr_in)
@@ -1658,14 +1672,12 @@ def generate_gemini_voiceover(phrase_stanzas, phrases):
 
         raw_parts = _split_single_gemini_audio(full_wav, target_sr, phrases)
         for i, wav_np in enumerate(raw_parts):
-            wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
             stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrases[i]
-            _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
-            stanza_arrays.append(wav_np)
+            stanza_arrays.append(_finalize_gemini_stanza(wav_np, stanza_raw, target_sr, stanza_splits))
     else:
         print(
             f"Gemini Primary TTS (per-stanza mode) -> model={GEMINI_TTS_MODEL} | voice={GEMINI_TTS_VOICE} | "
-            f"style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR}"
+            f"speed={GEMINI_TTS_SPEED:.2f}x | style='{GEMINI_TTS_STYLE or 'default'}' | lavasr={GEMINI_USE_LAVASR}"
         )
         active_voice = GEMINI_TTS_VOICE
         for i, phrase in enumerate(phrases):
@@ -1683,10 +1695,8 @@ def generate_gemini_voiceover(phrase_stanzas, phrases):
             elif int(sr_in) != target_sr:
                 g = math.gcd(int(sr_in), target_sr)
                 wav_np = scipy_signal.resample_poly(wav_np, target_sr // g, int(sr_in) // g).astype(np.float32)
-            wav_np = apply_edge_fade(wav_np, sr=target_sr, fade_ms=4)
             stanza_raw = phrase_stanzas[i] if phrase_stanzas and i < len(phrase_stanzas) else phrase
-            _record_stanza_split(stanza_splits, stanza_raw, wav_np, target_sr)
-            stanza_arrays.append(wav_np)
+            stanza_arrays.append(_finalize_gemini_stanza(wav_np, stanza_raw, target_sr, stanza_splits))
 
     segments = []
     cumulative_samples = 0
@@ -3061,7 +3071,7 @@ def main():
     print("=" * 65)
     print(f"Title: {title} | Niche: {niche} | Style: {CAPTION_STYLE}")
     print(
-        f"Primary TTS: {TTS_PRIMARY} (model={GEMINI_TTS_MODEL}, voice={GEMINI_TTS_VOICE}) | "
+        f"Primary TTS: {TTS_PRIMARY} (model={GEMINI_TTS_MODEL}, voice={GEMINI_TTS_VOICE}, speed={GEMINI_TTS_SPEED}x) | "
         f"Fallback: Kokoro-82M + LavaSR ({USE_LAVASR}) | Blend: {KOKORO_BLEND} | Speed: {KOKORO_SPEED}x | "
         f"Pitch: {VOICE_PITCH_SEMITONES:+.1f}st | Tempo: {VOICE_TEMPO:.2f}x | "
         f"Pedalboard: {USE_PEDALBOARD} ({PEDALBOARD_PRESET})"
