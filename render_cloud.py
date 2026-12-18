@@ -2924,9 +2924,9 @@ def render_ffmpeg(
     voice_file = "voice.wav" if os.path.exists("voice.wav") else "voice.mp3"
     mix_sr = 48000 if USE_LAVASR else 44100
 
-    # Studio Audio Mix: Voice (-16 LUFS mastered @ 48 kHz) + 0.4s Pre-roll + -21 dB ducked music bed
+    # Studio Audio Mix: Voice (-16 LUFS @ 48 kHz) + 0.4s Pre-roll + -21 dB music bed with gentle ~3.5-4 dB ducking
     duck_chain = (
-        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.015:ratio=4.5:attack=40:release=350[piano_ducked];"
+        f"[piano_eq][voice_sc]sidechaincompress=threshold=0.055:ratio=1.5:attack=35:release=220[piano_ducked];"
         if MUSIC_DUCKING
         else f"[piano_eq]anull[piano_ducked];"
     )
