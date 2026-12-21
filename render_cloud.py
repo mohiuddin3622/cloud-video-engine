@@ -2541,11 +2541,6 @@ def fetch_asmr_audio(matched_key, target_duration):
 
 
 def fetch_relaxing_piano(target_duration):
-    for filename in ["piano.mp3", "bgm.mp3", "audio/piano.mp3", "audio/default.mp3"]:
-        if os.path.exists(filename) and os.path.getsize(filename) > 10_000:
-            print(f"Using custom piano override: {filename}")
-            return filename
-
     excluded = {
         "asmr.mp3", "voice.mp3", "voice_raw.mp3",
         "cloud_piano.mp3", "synth_piano.mp3",
@@ -2553,8 +2548,9 @@ def fetch_relaxing_piano(target_duration):
     }
 
     music_exts = (".mp3", ".wav", ".m4a", ".flac", ".ogg")
-    music_folder_tracks = []
+    folder_pools = {}
     for folder in ("music", "audio"):
+        tracks = []
         if os.path.isdir(folder):
             for fname in sorted(os.listdir(folder), key=str.lower):
                 low = fname.lower()
@@ -2566,7 +2562,10 @@ def fetch_relaxing_piano(target_duration):
                 ):
                     p = os.path.join(folder, fname).replace("\\", "/")
                     if os.path.getsize(p) > 15_000 and get_duration(p) >= 8.0:
-                        music_folder_tracks.append(p)
+                        tracks.append(p)
+        folder_pools[folder] = tracks
+
+    music_folder_tracks = folder_pools["music"] or folder_pools["audio"]
 
     root_tracks = [
         f for f in sorted(glob.glob("*.mp3"), key=str.lower)
@@ -2575,21 +2574,31 @@ def fetch_relaxing_piano(target_duration):
         and "classic_reader" not in os.path.basename(f).lower()
         and os.path.getsize(f) > 15_000
     ]
-    custom_tracks = music_folder_tracks or root_tracks
+
+    track_mode = (MUSIC_TRACK or "rotate").strip().lower()
+    if track_mode not in ("rotate", "random"):
+        target_norm = MUSIC_TRACK.strip().replace("\\", "/").lower()
+        target_base = target_norm.rsplit("/", 1)[-1]
+        for tr in (music_folder_tracks + root_tracks):
+            tr_norm = tr.replace("\\", "/").lower()
+            if os.path.basename(tr_norm) == target_base or tr_norm == target_norm:
+                print(f"Music pool ({len(music_folder_tracks or root_tracks)} tracks): pinned '{tr}'")
+                return tr
+
+    # Prioritize `music/` pool before legacy root overrides (`piano.mp3` / `bgm.mp3`)
+    custom_tracks = music_folder_tracks
+    if not custom_tracks:
+        for filename in ["piano.mp3", "bgm.mp3", "audio/piano.mp3", "audio/default.mp3"]:
+            if os.path.exists(filename) and os.path.getsize(filename) > 10_000:
+                print(f"Using legacy piano fallback: {filename}")
+                return filename
+        custom_tracks = root_tracks
+
     if custom_tracks:
-        track_mode = (MUSIC_TRACK or "rotate").strip().lower()
         if track_mode == "random":
             chosen_custom = random.choice(custom_tracks)
             print(f"Music pool ({len(custom_tracks)} tracks, random): selected '{chosen_custom}'")
             return chosen_custom
-        if track_mode != "rotate":
-            target_norm = MUSIC_TRACK.strip().replace("\\", "/").lower()
-            target_base = target_norm.rsplit("/", 1)[-1]
-            for tr in custom_tracks:
-                tr_norm = tr.replace("\\", "/").lower()
-                if os.path.basename(tr_norm) == target_base or tr_norm == target_norm:
-                    print(f"Music pool ({len(custom_tracks)} tracks): pinned '{tr}'")
-                    return tr
         r_num = os.environ.get("GITHUB_RUN_NUMBER", "").strip()
         if r_num.isdigit() and int(r_num) >= 1:
             seq = int(r_num)
