@@ -194,7 +194,15 @@ GEMINI_TTS_STYLE = (
     str(
         _tts_payload.get("style")
         if "style" in _tts_payload
-        else (payload.get("gemini_tts_style") if "gemini_tts_style" in payload else os.environ.get("GEMINI_TTS_STYLE", "calm, warm midnight whisper"))
+        else (
+            payload.get("gemini_tts_style")
+            if "gemini_tts_style" in payload
+            else (
+                payload.get("gemini_style")
+                if "gemini_style" in payload
+                else os.environ.get("GEMINI_TTS_STYLE", "poetic murmur")
+            )
+        )
     )
     .strip()
 )
