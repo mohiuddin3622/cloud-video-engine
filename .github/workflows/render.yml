@@ -16,6 +16,10 @@ on:
         description: "Gemini 3.8 Flash TTS voice name or Voice Design ID (e.g. riko)"
         type: string
         default: "riko"
+      gemini_style:
+        description: "Gemini 3.8 Flash TTS delivery style (speech_metadata.style)"
+        type: string
+        default: "poetic murmur"
       kokoro_blend:
         description: "Secondary fallback Kokoro-82M voice blend weights (e.g. af_nicole:0.65,bm_george:0.45)"
         type: string
@@ -199,7 +203,7 @@ jobs:
           GEMINI_TTS_MODEL: "gemini-3.8-flash-tts"
           GEMINI_TTS_VOICE: ${{ inputs.gemini_voice || 'riko' }}
           GEMINI_TTS_SPEED: "1.1"
-          GEMINI_TTS_STYLE: "calm, warm midnight whisper"
+          GEMINI_TTS_STYLE: ${{ inputs.gemini_style || 'poetic murmur' }}
           GEMINI_SINGLE_CALL: "1"
           GEMINI_TTS_TIMEOUT: "60"
           GEMINI_TTS_MAX_RETRIES: "1"
